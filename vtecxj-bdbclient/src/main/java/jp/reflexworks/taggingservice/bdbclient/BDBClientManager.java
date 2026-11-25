@@ -59,6 +59,7 @@ import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.RetryUtil;
+import jp.reflexworks.taggingservice.util.EntryIncrementUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 import jp.sourceforge.reflex.util.DeflateUtil;
 import jp.sourceforge.reflex.util.StringUtils;
@@ -231,6 +232,14 @@ public class BDBClientManager implements DatastoreManager {
 			BDBClientUpdateManager updateManager = new BDBClientUpdateManager();
 			FeedTemplateMapper mapper = TaggingEnvUtil.getResourceMapper(serviceName);
 
+			// 加算(idに?_increment)はPUTのみ。POSTでは差分がそのまま登録されてしまうためエラーとする。
+			for (EntryBase entry : feed.entry) {
+				if (EntryIncrementUtil.isIncrement(entry)) {
+					throw new IllegalParameterException(
+							RequestParam.PARAM_INCREMENT + " can only be specified with PUT.");
+				}
+			}
+
 			// 前もって更新に必要な検索を行う。（パフォーマンス改善のため）
 			Set<String> tmpEntryUris = getEntryUris(feed, parentUri, updateManager);
 			prepareUpdate(tmpEntryUris, originalServiceName, auth, requestInfo, connectionInfo);
@@ -376,6 +385,18 @@ public class BDBClientManager implements DatastoreManager {
 			BDBClientUpdateManager updateManager = new BDBClientUpdateManager();
 			FeedTemplateMapper mapper = TaggingEnvUtil.getResourceMapper(serviceName);
 
+			// 加算(idに?_increment)フラグリスト。添字はfeed.entryに紐づく。
+			// idの?_incrementは処理判定時に除去されるため、リトライに備えて最初に判定しておく。
+			List<Boolean> increments = new ArrayList<Boolean>();
+			for (EntryBase entry : feed.entry) {
+				boolean isIncrement = EntryIncrementUtil.isIncrement(entry);
+				if (isIncrement) {
+					// 加算Entryの入力チェック (排他取得前に行う)
+					EntryIncrementUtil.checkIncrementEntry(entry, mapper);
+				}
+				increments.add(isIncrement);
+			}
+
 			// 前もって更新に必要な検索を行う。（パフォーマンス改善のため）
 			Set<String> tmpEntryUris = getEntryUris(feed, parentUri, updateManager);
 			prepareUpdate(tmpEntryUris, originalServiceName, auth, requestInfo, connectionInfo);
@@ -393,7 +414,9 @@ public class BDBClientManager implements DatastoreManager {
 					// 5. 引数のEntryのlink rel="self"のhrefをID URIに置き換える。
 					//   -> ここまでできたらDatastoreUpdateManagerを呼び出す。
 
+					int idx = 0;
 					for (EntryBase entry : feed.entry) {
+						boolean isIncrement = increments.get(idx++);
 						// データ存在チェック
 						String myUri = entry.getMyUri();
 						EntryBase currentEntry = null;
@@ -402,9 +425,20 @@ public class BDBClientManager implements DatastoreManager {
 								retrieveManager.getEntryBySystem(
 										myUri, true, auth, requestInfo, connectionInfo);
 						}
-						OperationType flg = judgeOperation(entry, currentEntry);
+						OperationType flg = null;
+						if (isIncrement) {
+							// 加算Entry: 存在しなければ登録(現在値0)、存在すれば更新
+							// 排他取得後に存在有無が変わっていた場合は楽観的排他エラーとする。
+							flg = (currentEntry == null) ? OperationType.INSERT : OperationType.UPDATE;
+						} else {
+							flg = judgeOperation(entry, currentEntry);
+						}
 						// idに?_deletedがあれば除去
 						TaggingEntryUtil.removeIdParam(entry);
+						if (isIncrement) {
+							// 加算Entryはリビジョンを指定しない (排他中に読んだ最新値に加算する)
+							entry.id = null;
+						}
 						// データ存在チェック
 						boolean isNoExisting = false;
 						if (flg == OperationType.UPDATE || flg == OperationType.DELETE) {
@@ -484,8 +518,8 @@ public class BDBClientManager implements DatastoreManager {
 				// リトライを考慮しコピーしたもので処理する。
 				FeedBase tmpFeed = TaggingEntryUtil.copyFeed(feed, mapper);
 				try {
-					return updateManager.update(tmpFeed.entry, flgs, false,
-							originalServiceName, auth, requestInfo, connectionInfo);
+					return updateManager.update(tmpFeed.entry, flgs, increments, false,
+							originalServiceName, null, auth, requestInfo, connectionInfo);
 
 				} catch (IOException e) {
 					// リトライ判定、入力エラー判定

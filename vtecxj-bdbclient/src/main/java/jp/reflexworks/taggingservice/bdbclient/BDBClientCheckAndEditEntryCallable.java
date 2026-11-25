@@ -23,6 +23,8 @@ public class BDBClientCheckAndEditEntryCallable extends ReflexCallable<UpdatedIn
 	private EntryBase entry;
 	/** 更新区分 */
 	private OperationType flg;
+	/** 加算Entry(idに?_increment)の場合true */
+	private boolean isIncrement;
 	/** 現在のEntry */
 	private EntryBase currentEntry;
 	/** 現在時刻 */
@@ -42,9 +44,11 @@ public class BDBClientCheckAndEditEntryCallable extends ReflexCallable<UpdatedIn
 	 * @param entries 同一トランザクションで更新予定のEntryリスト
 	 */
 	public BDBClientCheckAndEditEntryCallable(EntryBase entry, OperationType flg,
-			EntryBase currentEntry, String currentTime, List<EntryBase> entries) {
+			boolean isIncrement, EntryBase currentEntry, String currentTime,
+			List<EntryBase> entries) {
 		this.entry = entry;
 		this.flg = flg;
+		this.isIncrement = isIncrement;
 		this.currentEntry = currentEntry;
 		this.currentTime = currentTime;
 		this.entries = entries;
@@ -64,7 +68,7 @@ public class BDBClientCheckAndEditEntryCallable extends ReflexCallable<UpdatedIn
 
 		try {
 			BDBClientUpdateManager updateManager = new BDBClientUpdateManager();
-			return updateManager.checkAndEditEntry(entry, flg, currentEntry, currentTime, entries,
+			return updateManager.checkAndEditEntry(entry, flg, isIncrement, currentEntry, currentTime, entries,
 					getAuth(), requestInfo, getConnectionInfo());
 
 		} finally {

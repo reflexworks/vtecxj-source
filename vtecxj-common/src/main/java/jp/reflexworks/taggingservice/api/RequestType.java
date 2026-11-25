@@ -190,6 +190,8 @@ public interface RequestType {
 	public static final String PARAM_CLEARCACHE = "_clearcache";
 	/** URLパラメータ : deleteオプション(idに指定) */
 	public static final String PARAM_DELETE = "_delete";
+	/** URLパラメータ : incrementオプション(idに指定)。数値項目を差分として現在値に加算する */
+	public static final String PARAM_INCREMENT = "_increment";
 	/** URLパラメータ : BDBクリーン : DELETE /b/?_clean */
 	public static final String PARAM_CLEAN = "_clean";
 	/** URLパラメータ : BDB環境クローズ : DELETE /b/?_close */
