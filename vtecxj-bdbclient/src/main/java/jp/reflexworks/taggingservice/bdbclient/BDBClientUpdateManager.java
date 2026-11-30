@@ -46,6 +46,7 @@ import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.MetadataUtil;
 import jp.reflexworks.taggingservice.util.RetryUtil;
+import jp.reflexworks.taggingservice.util.EntryIncrementUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
@@ -120,6 +121,29 @@ public class BDBClientUpdateManager {
 			boolean isPost, String originalServiceName, DeleteFolderIndexBuffer indexBuffer,
 			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return update(entries, flgs, null, isPost, originalServiceName, indexBuffer, auth,
+				requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 更新処理.
+	 * @param entries Entryリスト。link selfのhrefはID URIが設定されている。
+	 * @param flgs 処理区分リスト。添字はEntryリストに紐づく。
+	 * @param increments 加算(idに?_increment)フラグリスト。添字はEntryリストに紐づく。nullの場合は加算なし。
+	 *                   加算Entryは、排他中に取得した現在のEntryの数値項目に差分を加算して更新する。
+	 * @param isPost POSTの場合true
+	 * @param originalServiceName 実行元サービス名
+	 * @param indexBuffer インデックス更新をまとめて行う場合に指定するバッファ (nullの場合は更新ごとに行う)
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 登録したFeed. 引数のfeedオブジェクトに格納されるEntryと同一インスタンスです。
+	 */
+	public List<UpdatedInfo> update(List<EntryBase> entries, List<OperationType> flgs,
+			List<Boolean> increments, boolean isPost, String originalServiceName,
+			DeleteFolderIndexBuffer indexBuffer, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		String currentTime = MetadataUtil.getCurrentTime();
 		SystemContext systemContext = new SystemContext(auth, requestInfo, connectionInfo);
@@ -175,6 +199,27 @@ public class BDBClientUpdateManager {
 				Link currentInfoLink = mnfRespLinks.get(i);
 				String currentId = currentInfoLink._$title;
 				String uri = entry.getMyUri();
+
+				if (isIncrement(increments, i)) {
+					// 加算Entry: 処理判定(排他取得前)の後に登録・削除された場合は楽観的排他エラー。
+					// リビジョンは指定されないため照合しない。(排他中に読んだ最新値に加算する)
+					boolean isExisting = !StringUtils.isBlank(currentId);
+					if ((flg == OperationType.INSERT && isExisting) ||
+							(flg == OperationType.UPDATE && !isExisting)) {
+						if (logger.isInfoEnabled()) {
+							StringBuilder sb = new StringBuilder();
+							sb.append(LogUtil.getRequestInfoStr(requestInfo));
+							sb.append("[update] OptimisticLockingException (increment) uri = ");
+							sb.append(uri);
+							sb.append(" flg = ");
+							sb.append(flg);
+							logger.info(sb.toString());
+						}
+						throw new OptimisticLockingException(
+								OptimisticLockingException.MSG_PREFIX + uri);
+					}
+					continue;
+				}
 
 				if (flg == OperationType.INSERT) {
 					// 登録でEntry重複はエラー
@@ -288,7 +333,7 @@ public class BDBClientUpdateManager {
 					isDisabledErrorLogEntry = true;
 				}
 				BDBClientCheckAndEditEntryCallable callable = new BDBClientCheckAndEditEntryCallable(
-						entry, flg, currentEntry, currentTime, entries);
+						entry, flg, isIncrement(increments, i), currentEntry, currentTime, entries);
 				Future<UpdatedInfo> future = (Future<UpdatedInfo>)TaskQueueUtil.addTask(
 						callable, isDisabledErrorLogEntry, 0, auth, requestInfo,
 						connectionInfo);
@@ -421,6 +466,7 @@ public class BDBClientUpdateManager {
 	 * 検索チェックがあるため、各Entryごとにスレッド実行する。
 	 * @param entry 更新Entry
 	 * @param flg 更新区分
+	 * @param isIncrement 加算Entry(idに?_increment)の場合true
 	 * @param currentEntry 現在のEntry
 	 * @param currentTime 現在時刻
 	 * @param entries 同一トランザクションで更新予定のEntryリスト
@@ -429,7 +475,7 @@ public class BDBClientUpdateManager {
 	 * @param connectionInfo コネクション情報
 	 * @return 更新対象となるEntry
 	 */
-	UpdatedInfo checkAndEditEntry(EntryBase entry, OperationType flg,
+	UpdatedInfo checkAndEditEntry(EntryBase entry, OperationType flg, boolean isIncrement,
 			EntryBase currentEntry, String currentTime, List<EntryBase> entries,
 			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
@@ -489,6 +535,11 @@ public class BDBClientUpdateManager {
 			// リビジョン1でidをセット
 			TaggingEntryUtil.editInsertEntry(entry, currentTime, auth);
 
+			if (isIncrement) {
+				// 加算Entry: 現在値0として差分を確定値に置き換える (バリデーションの前に行う)
+				EntryIncrementUtil.apply(null, entry, mapper);
+			}
+
 			// バリデーションチェック(authorセット後に行う必要があるためここで行う。)
 			CheckUtil.validate(entry, currentEntry, auth, requestInfo, connectionInfo);
 
@@ -496,6 +547,12 @@ public class BDBClientUpdateManager {
 			// author、published、updateのセット (entryを直接編集)
 			TaggingEntryUtil.editUpdateEntry(currentEntry, entry,
 					currentTime, auth, false);
+
+			if (isIncrement) {
+				// 加算Entry: 排他中に取得した現在値に差分を加算し、確定値に置き換える。
+				// バリデーション(テンプレートの{min~max}等)は確定値に対して行われる。
+				EntryIncrementUtil.apply(currentEntry, entry, mapper);
+			}
 
 			// バリデーションチェック(authorセット後に行う必要があるためここで行う。)
 			CheckUtil.validate(entry, currentEntry, auth, requestInfo, connectionInfo);
@@ -1179,6 +1236,17 @@ public class BDBClientUpdateManager {
 				break;
 			}
 		}
+	}
+
+	/**
+	 * 加算Entryかどうか.
+	 * @param increments 加算フラグリスト (null可)
+	 * @param i 添字
+	 * @return 加算Entryの場合true
+	 */
+	private boolean isIncrement(List<Boolean> increments, int i) {
+		return increments != null && i < increments.size() &&
+				Boolean.TRUE.equals(increments.get(i));
 	}
 
 	/**
