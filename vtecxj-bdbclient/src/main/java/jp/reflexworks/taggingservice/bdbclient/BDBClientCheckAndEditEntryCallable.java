@@ -39,6 +39,7 @@ public class BDBClientCheckAndEditEntryCallable extends ReflexCallable<UpdatedIn
 	 * コンストラクタ
 	 * @param entry Entry
 	 * @param flg 更新区分
+	 * @param isIncrement 加算Entry(idに?_increment)の場合true
 	 * @param currentEntry 現在のEntry
 	 * @param currentTime 現在時刻
 	 * @param entries 同一トランザクションで更新予定のEntryリスト
