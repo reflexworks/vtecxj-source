@@ -285,6 +285,9 @@ public class BDBClientManager implements DatastoreManager {
 						}
 						aclBlogic.checkAcl(aclUri, action, auth,
 								requestInfo, connectionInfo);
+						// 項目値によるACL(${項目名})の場合、登録するEntryの値でチェック
+						aclBlogic.checkItemValueAcl(entry, null, aclUri, action, auth,
+								requestInfo, connectionInfo);
 
 						if (isEntryDuplicated) {
 							// キー重複エラー
@@ -464,6 +467,12 @@ public class BDBClientManager implements DatastoreManager {
 							// データ存在なし
 							throw new NoExistingEntryException(
 									NoExistingEntryException.MSG_PREFIX + myUri);
+						}
+						if (flg == OperationType.INSERT || flg == OperationType.UPDATE) {
+							// 項目値によるACL(${項目名})の場合、登録・更新後の値でチェック
+							// (更新前の値によるチェックは checkAcl で行っている)
+							aclBlogic.checkItemValueAcl(entry, currentEntry, aclUri, action,
+									auth, requestInfo, connectionInfo);
 						}
 
 						if (flg == OperationType.DELETE) {

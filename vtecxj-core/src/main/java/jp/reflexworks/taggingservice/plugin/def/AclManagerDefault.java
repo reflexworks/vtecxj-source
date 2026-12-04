@@ -28,6 +28,7 @@ import jp.reflexworks.taggingservice.plugin.UserManager;
 import jp.reflexworks.taggingservice.sys.SystemContext;
 import jp.reflexworks.taggingservice.sys.SystemUtil;
 import jp.reflexworks.taggingservice.util.Constants;
+import jp.reflexworks.taggingservice.util.ItemValueAclUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 import jp.reflexworks.taggingservice.util.UserUtil;
@@ -232,7 +233,7 @@ public class AclManagerDefault implements AclManager, AclConst {
 				String urn = contributor.getUri();
 				if (urn != null && urn.startsWith(Constants.URN_PREFIX_ACL)) {
 					boolean ret = hasAuthority(contributor, ACL_TYPE_RETRIEVE, auth,
-							true, entry);
+							true, entry, entry);
 					if (ret) {
 						return ret;
 					}
@@ -292,6 +293,12 @@ public class AclManagerDefault implements AclManager, AclConst {
 	throws IOException {
 		if (parentPathEntries != null && parentPathEntries.size() > 0) {
 			boolean isMyLayer = pIsMyLayer;
+			// 項目値によるACL(${項目名})の判定対象Entry
+			// 自階層のEntryが存在する場合はその値で判定する。存在しない場合(登録・フィード検索)は値不明。
+			EntryBase targetEntry = null;
+			if (pIsMyLayer && isEntryOfUri(parentPathEntries.get(0), uri)) {
+				targetEntry = parentPathEntries.get(0);
+			}
 			for (EntryBase entry : parentPathEntries) {
 				// contributorをチェック
 				boolean hasContributor = false;
@@ -306,7 +313,7 @@ public class AclManagerDefault implements AclManager, AclConst {
 						if (urn != null && urn.startsWith(Constants.URN_PREFIX_ACL)) {
 							hasContributor = true;
 							boolean ret = hasAuthority(contributor, action, auth,
-									isMyLayer, entry);
+									isMyLayer, entry, targetEntry);
 							if (ret) {
 								return ret;
 							}
@@ -332,11 +339,12 @@ public class AclManagerDefault implements AclManager, AclConst {
 	 * @param auth 認証情報
 	 * @param isMyLayer contributorが自エントリーのものである場合true。親階層のものである場合false。
 	 * @param entry contributorのエントリー
-	 * @param systemContext ReflexContext
+	 * @param targetEntry 項目値によるACL(${項目名})の判定に使用するエントリー。値不明の場合null。
 	 * @return 権限あり:true, 権限なし:false
 	 */
 	private boolean hasAuthority(Contributor contributor, String action,
-			ReflexAuthentication auth, boolean isMyLayer, EntryBase entry)
+			ReflexAuthentication auth, boolean isMyLayer, EntryBase entry,
+			EntryBase targetEntry)
 	throws IOException {
 		if (contributor == null) {
 			return false;
@@ -353,7 +361,8 @@ public class AclManagerDefault implements AclManager, AclConst {
 
 		if (urnLen == IDX_ACLTYPE + 1) {
 			// ログイン認証
-			boolean isHit = hasAclUserAndType(auth, tmpUrn, action, isMyLayer, entry);
+			boolean isHit = hasAclUserAndType(auth, tmpUrn, action, isMyLayer, entry,
+					targetEntry);
 			if (isHit) {
 				return true;
 			}
@@ -370,10 +379,11 @@ public class AclManagerDefault implements AclManager, AclConst {
 	 * @param action C, R, U or D
 	 * @param isMyLayer contributorが自エントリーのものである場合true。親階層のものである場合false。
 	 * @param entry tmpUrnのエントリー
+	 * @param targetEntry 項目値によるACL(${項目名})の判定に使用するエントリー。値不明の場合null。
 	 * @return 認可対象の場合true
 	 */
 	private boolean hasAclUserAndType(ReflexAuthentication auth, String tmpUrn,
-			String action, boolean isMyLayer, EntryBase entry)
+			String action, boolean isMyLayer, EntryBase entry, EntryBase targetEntry)
 	throws IOException {
 		// システムユーザでUID設定なしの場合は認可OK
 		if (auth != null && SystemUtil.isSystem(auth) && auth.getUid() == null) {
@@ -402,6 +412,10 @@ public class AclManagerDefault implements AclManager, AclConst {
 		if (auth != null) {
 			isExternal = auth.isExternal();
 		}
+		if (!StringUtils.isBlank(aclUser) && isItemValueAcl(aclUser)) {
+			// 項目値によるACL (例: /_group/store_${deal.store_code})
+			return hasItemValueAclType(auth, aclUser, urn, action, isExternal, targetEntry);
+		}
 		if (!StringUtils.isBlank(aclUser)) {
 			if (isGroup(aclUser)) {
 				// グループ指定
@@ -417,6 +431,247 @@ public class AclManagerDefault implements AclManager, AclConst {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * 項目値によるACL(${項目名})の認可チェック.
+	 * <ul>
+	 *   <li>グループ指定のみ有効。</li>
+	 *   <li>判定対象Entryがある場合、${項目名}をEntryの値に置き換えたグループで判定する。
+	 *       値がない(または不正な)場合は認可しない。</li>
+	 *   <li>判定対象Entryがない(値不明)場合、参照(R)と登録(C)は${項目名}を任意の値とみなし、
+	 *       いずれかの該当グループに参加していれば認可する。
+	 *       参照は後続のEntryごとの判定で、登録は登録Entryの値による判定で絞り込む。
+	 *       更新(U)・削除(D)は認可しない。</li>
+	 * </ul>
+	 * @param auth 認証情報
+	 * @param aclUser ACL対象 (${項目名}を含む)
+	 * @param urn ContributorのURNをカンマで分割したもの
+	 * @param action C, R, U or D
+	 * @param isExternal 外部からのアクセスの場合true
+	 * @param targetEntry 判定対象Entry
+	 * @return 認可対象の場合true
+	 */
+	private boolean hasItemValueAclType(ReflexAuthentication auth, String aclUser,
+			String[] urn, String action, boolean isExternal, EntryBase targetEntry)
+	throws IOException {
+		if (!isGroup(aclUser)) {
+			return false;
+		}
+		String groupUri = null;
+		if (targetEntry == null) {
+			if (!ACL_TYPE_RETRIEVE.equals(action) && !ACL_TYPE_CREATE.equals(action)) {
+				return false;
+			}
+			groupUri = ItemValueAclUtil.toWildcard(aclUser);
+		} else {
+			groupUri = ItemValueAclUtil.resolve(aclUser, targetEntry, null);
+		}
+		if (groupUri == null) {
+			return false;
+		}
+		if (isMatchAclGroup(auth, groupUri)) {
+			return hasAclType(urn, action, isExternal);
+		}
+		return false;
+	}
+
+	/**
+	 * 項目値によるACL(${項目名})指定かどうか.
+	 * @param aclUser ACL対象
+	 * @return 項目値によるACL指定の場合true
+	 */
+	private boolean isItemValueAcl(String aclUser) {
+		return ItemValueAclUtil.isItemValueAcl(aclUser);
+	}
+
+	/**
+	 * Entryが指定されたキーのものかどうか (キーまたはエイリアスが一致).
+	 * @param entry Entry
+	 * @param uri キー
+	 * @return Entryが指定されたキーのものである場合true
+	 */
+	private boolean isEntryOfUri(EntryBase entry, String uri) {
+		if (entry == null || uri == null) {
+			return false;
+		}
+		if (uri.equals(entry.getMyUri())) {
+			return true;
+		}
+		List<String> aliases = entry.getAlternate();
+		return aliases != null && aliases.contains(uri);
+	}
+
+	/**
+	 * 自分自身の権限チェック (項目値によるACLを考慮).
+	 * <p>
+	 * フィード検索を対象に、上位階層のACL権限があることを前提にチェックする。
+	 * Entry自身にACLがある場合は {@link #hasAuthoritySelf(EntryBase, ReflexAuthentication)} と同じ。
+	 * Entry自身にACLがなく、最も近い上位階層のACLに項目値によるACL(${項目名})が含まれる場合、
+	 * そのACLをEntryの値で判定する。
+	 * </p>
+	 * @param entry Entry
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 権限あり:true, 権限なし:false
+	 */
+	public boolean hasAuthoritySelf(EntryBase entry, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		if (!hasAuthoritySelf(entry, auth)) {
+			return false;
+		}
+		if (entry == null || (auth != null && SystemUtil.isSystem(auth))) {
+			return true;
+		}
+		if (TaggingEntryUtil.getAcls(entry) != null &&
+				!TaggingEntryUtil.getAcls(entry).isEmpty()) {
+			// 自身のACLで判定済み
+			return true;
+		}
+		String uri = entry.getMyUri();
+		if (StringUtils.isBlank(uri)) {
+			return true;
+		}
+		String parentUri = TaggingEntryUtil.removeLastSlash(TaggingEntryUtil.getParentUri(uri));
+		EntryBase aclEntry = getNearestAclEntry(parentUri, auth, requestInfo, connectionInfo);
+		if (aclEntry == null || !ItemValueAclUtil.hasItemValueAcl(aclEntry)) {
+			return true;
+		}
+		for (Contributor contributor : aclEntry.getContributor()) {
+			if (contributor != null && contributor.getUri() != null &&
+					contributor.getUri().startsWith(Constants.URN_PREFIX_ACL)) {
+				if (hasAuthority(contributor, ACL_TYPE_RETRIEVE, auth, false, aclEntry,
+						entry)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 項目値によるACL(${項目名})の登録・更新チェック.
+	 * <p>
+	 * 登録・更新するEntryについて、最も近いACL(登録の場合は上位階層、更新の場合は自身を含む)に
+	 * 項目値によるACLが含まれる場合、登録・更新後の値で認可チェックを行う。
+	 * 更新前の値による認可チェックは {@link #checkAcl} で行う。
+	 * </p>
+	 * @param entry 登録・更新するEntry
+	 * @param currentEntry 現在のEntry (登録の場合null)
+	 * @param uri キー (自動採番登録の場合、selfidはダミー)
+	 * @param action C or U
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @throws PermissionException 認可エラー
+	 */
+	public void checkItemValueAcl(EntryBase entry, EntryBase currentEntry, String uri,
+			String action,
+			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		if (entry == null || (auth != null && SystemUtil.isSystem(auth))) {
+			return;
+		}
+		List<String> uris = new ArrayList<>();
+		if (!StringUtils.isBlank(uri)) {
+			uris.add(uri);
+		} else if (!StringUtils.isBlank(entry.getMyUri())) {
+			uris.add(entry.getMyUri());
+		}
+		List<String> aliases = entry.getAlternate();
+		if (aliases != null) {
+			for (String alias : aliases) {
+				if (!uris.contains(alias)) {
+					uris.add(alias);
+				}
+			}
+		}
+		for (String targetUri : uris) {
+			// 登録の場合は上位階層、更新の場合は自身を含めて最も近いACLを取得
+			EntryBase aclEntry = null;
+			boolean isMyLayer = false;
+			if (currentEntry != null && isEntryOfUri(currentEntry, targetUri) &&
+					TaggingEntryUtil.getAcls(currentEntry) != null &&
+					!TaggingEntryUtil.getAcls(currentEntry).isEmpty()) {
+				aclEntry = currentEntry;
+				isMyLayer = true;
+			} else {
+				String parentUri = TaggingEntryUtil.removeLastSlash(
+						TaggingEntryUtil.getParentUri(targetUri));
+				aclEntry = getNearestAclEntry(parentUri, auth, requestInfo, connectionInfo);
+			}
+			if (aclEntry == null || !ItemValueAclUtil.hasItemValueAcl(aclEntry)) {
+				continue;
+			}
+			boolean isPermitted = false;
+			for (Contributor contributor : aclEntry.getContributor()) {
+				if (contributor == null || contributor.getUri() == null ||
+						!contributor.getUri().startsWith(Constants.URN_PREFIX_ACL)) {
+					continue;
+				}
+				String[] urn = contributor.getUri().split("\\,");
+				if (urn.length != IDX_ACLTYPE + 1) {
+					continue;
+				}
+				String aclUser = getAclUserByUrn(urn);
+				boolean isHit = false;
+				if (isItemValueAcl(aclUser)) {
+					// 登録・更新後の値 (指定がない項目は現在の値)
+					String groupUri = ItemValueAclUtil.resolve(aclUser, entry, currentEntry);
+					boolean isExternal = auth != null && auth.isExternal();
+					isHit = groupUri != null && isMatchAclGroup(auth, groupUri) &&
+							hasAclType(urn, action, isExternal);
+				} else {
+					isHit = hasAuthority(contributor, action, auth, isMyLayer, aclEntry,
+							null);
+				}
+				if (isHit) {
+					isPermitted = true;
+					break;
+				}
+			}
+			if (!isPermitted) {
+				String uid = auth != null ? auth.getUid() : null;
+				PermissionException pe = new PermissionException(uid, targetUri);
+				pe.setSubMessage("The item value is not permitted by ACL.");
+				throw pe;
+			}
+		}
+	}
+
+	/**
+	 * 指定された階層とその上位階層のうち、最も近いACL設定のあるEntryを取得.
+	 * @param uri 階層
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 最も近いACL設定のあるEntry。ない場合null。
+	 */
+	private EntryBase getNearestAclEntry(String uri, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		if (StringUtils.isBlank(uri)) {
+			return null;
+		}
+		SystemContext systemContext = new SystemContext(auth, requestInfo, connectionInfo);
+		DatastoreBlogic datastoreBlogic = new DatastoreBlogic();
+		FeedBase feed = datastoreBlogic.getParentPathEntries(uri, true,
+				systemContext.getAuth(), requestInfo, connectionInfo);
+		if (feed == null || feed.entry == null) {
+			return null;
+		}
+		for (EntryBase parentEntry : feed.entry) {
+			if (parentEntry == null) {
+				continue;
+			}
+			List<Contributor> acls = TaggingEntryUtil.getAcls(parentEntry);
+			if (acls != null && !acls.isEmpty()) {
+				return parentEntry;
+			}
+		}
+		return null;
 	}
 
 	/**

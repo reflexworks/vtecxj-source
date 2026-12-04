@@ -936,7 +936,7 @@ public class BDBClientRetrieveManager {
 
 			if (respEntry != null) {
 				// 自エントリーにACL指定がある場合の認可チェック
-				if (hasAuthoritySelf(respEntry, auth)) {
+				if (hasAuthoritySelf(respEntry, auth, requestInfo, connectionInfo)) {
 					if (isEnableAccessLog()) {
 						StringBuilder sb = new StringBuilder();
 						sb.append(LogUtil.getRequestInfoStr(requestInfo));
@@ -1234,7 +1234,7 @@ public class BDBClientRetrieveManager {
 				if (retFeed.entry != null) {
 					retFeed.entry = null;
 					for (EntryBase entry : feed.entry) {
-						if (hasAuthoritySelf(entry, auth)) {
+						if (hasAuthoritySelf(entry, auth, requestInfo, connectionInfo)) {
 							retFeed.addEntry(entry);
 						}
 					}
@@ -1337,7 +1337,7 @@ public class BDBClientRetrieveManager {
 						}
 					}
 					if (resultEntries.size() < limit) {
-						if (hasAuthoritySelf(entry, auth)) {
+						if (hasAuthoritySelf(entry, auth, requestInfo, connectionInfo)) {
 							resultEntries.add(entry);
 						}
 					} else {
@@ -1461,14 +1461,20 @@ public class BDBClientRetrieveManager {
 
 	/**
 	 * 自EntryのACLチェック
+	 * <p>
+	 * 上位階層のACLに項目値によるACL(${項目名})が含まれる場合、Entryの値で判定する。
+	 * </p>
 	 * @param entry Entry
 	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
 	 * @return 自EntryのACL認可OKの場合true
 	 */
-	private boolean hasAuthoritySelf(EntryBase entry, ReflexAuthentication auth)
-	throws IOException {
+	private boolean hasAuthoritySelf(EntryBase entry, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		AclBlogic aclBlogic = new AclBlogic();
-		if (aclBlogic.hasAuthoritySelf(entry, auth)) {
+		if (aclBlogic.hasAuthoritySelf(entry, auth, requestInfo, connectionInfo)) {
 			return true;
 		}
 		return false;
@@ -1765,7 +1771,7 @@ public class BDBClientRetrieveManager {
 		if (cacheValue != null) {
 			EntryBase threadCacheEntry = cacheValue.value;
 			if (threadCacheEntry != null) {
-				if (hasAuthoritySelf(threadCacheEntry, auth)) {
+				if (hasAuthoritySelf(threadCacheEntry, auth, requestInfo, connectionInfo)) {
 					// リクエスト内キャッシュを複製
 					FeedTemplateMapper mapper = TaggingEnvUtil.getResourceMapper(serviceName);
 					threadCacheEntry = TaggingEntryUtil.copyEntry(threadCacheEntry, mapper);
