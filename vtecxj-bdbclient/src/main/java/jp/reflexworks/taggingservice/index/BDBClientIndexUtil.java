@@ -243,7 +243,7 @@ public class BDBClientIndexUtil {
 				for (Map.Entry<String, Pattern> mapEntry : templateIndexMap.entrySet()) {
 					// 全文検索項目OR指定
 					String name = mapEntry.getKey();
-					// 複合インデックス (DISTKEYとともに使用する)
+					// 複合インデックス (項目1+項目2[+項目3])
 					if (IndexUtil.isCompositeIndexItem(name)) {
 						try {
 							String compositeValue = getCompositeIndexValue(sourceEntry, name);

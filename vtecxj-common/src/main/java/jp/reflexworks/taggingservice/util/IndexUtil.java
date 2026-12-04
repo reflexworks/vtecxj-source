@@ -72,7 +72,7 @@ public class IndexUtil {
 	 * <p>
 	 * 以下を考慮する。
 	 * <ul>
-	 *   <li>DISTKEY指定 + 複合インデックス (項目1+項目2[+項目3]) の利用</li>
+	 *   <li>複合インデックス (項目1+項目2[+項目3]) の利用 (DISTKEY対象フォルダはDISTKEY指定が必要)</li>
 	 *   <li>作成中(building)のインデックスは使用しない (インメモリ検索)</li>
 	 *   <li>DISTKEY対象フォルダで通常インデックスを併用する設定 (opt-in)</li>
 	 * </ul>
@@ -228,6 +228,15 @@ public class IndexUtil {
 					if (compositeCondition != null) {
 						return compositeCondition;
 					}
+				}
+			} else if (distkeyItemsByUri == null || distkeyItemsByUri.isEmpty()) {
+				// DISTKEYのないフォルダの複合インデックス
+				// 先頭から複合インデックスの項目順に条件が指定され、最後の項目まで条件がある場合のみ使用する。
+				EditedCondition compositeCondition = editCompositeCondition(
+						parentUri, conditions, metalist,
+						templateIndexMap, unavailableIndexItems, null, null);
+				if (compositeCondition != null) {
+					return compositeCondition;
 				}
 			}
 
@@ -427,9 +436,10 @@ public class IndexUtil {
 	}
 
 	/**
-	 * DISTKEY + 複合インデックスの検索条件を編集する.
+	 * 複合インデックスの検索条件を編集する.
 	 * <p>
-	 * DISTKEYの次から、複合インデックスの項目順に条件が指定されている場合のみ複合インデックスを使用する。
+	 * DISTKEY対象フォルダではDISTKEYの次から、DISTKEYのないフォルダでは先頭から、
+	 * 複合インデックスの項目順に条件が指定されている場合のみ複合インデックスを使用する。
 	 * <ul>
 	 *   <li>最後の項目より前の項目は完全一致(eq)であること</li>
 	 *   <li>最後の項目は eq、範囲(gt/ge/lt/le)、前方一致(fm、文字列のみ)、ソート(s) のいずれか</li>
@@ -442,8 +452,8 @@ public class IndexUtil {
 	 * @param metalist Metalist
 	 * @param templateIndexMap インデックス情報
 	 * @param unavailableIndexItems 作成中のインデックス
-	 * @param distkeyItem DISTKEY項目
-	 * @param distkeyValue DISTKEYの値 (インデックス用に編集済み)
+	 * @param distkeyItem DISTKEY項目 (DISTKEYのないフォルダの場合null)
+	 * @param distkeyValue DISTKEYの値 (インデックス用に編集済み。DISTKEYのないフォルダの場合null)
 	 * @return 複合インデックスを使用する検索条件。使用しない場合null。
 	 */
 	private static EditedCondition editCompositeCondition(String parentUri,

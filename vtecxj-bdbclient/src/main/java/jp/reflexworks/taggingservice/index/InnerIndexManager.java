@@ -147,7 +147,9 @@ public class InnerIndexManager extends IndexCommonManager {
 	/**
 	 * インデックス情報をEntry形式にしてリストに追加する.
 	 * <ul>
-	 *   <li>複合インデックス(項目1+項目2[+項目3])は、DISTKEYがある場合のみ作成する。(DISTKEYの区画内に作成)</li>
+	 *   <li>複合インデックス(項目1+項目2[+項目3])は、DISTKEY対象フォルダではDISTKEYの区画内に、
+	 *       DISTKEYのないフォルダでは通常のインデックスと同じく親キーの下に作成する。
+	 *       (DISTKEY対象フォルダで通常インデックスを併用する設定でも、DISTKEYなしの複合インデックスは作成しない)</li>
 	 *   <li>DISTKEY対象フォルダで通常インデックスを併用する設定(opt-in)の場合、
 	 *       DISTKEYなしの通常インデックスも作成する。</li>
 	 * </ul>
@@ -175,11 +177,9 @@ public class InnerIndexManager extends IndexCommonManager {
 		}
 		for (InnerIndex innerIndex : indexes) {
 			if (IndexUtil.isCompositeIndexItem(innerIndex.getName())) {
-				// 複合インデックスはDISTKEYの区画内にのみ作成する
-				if (hasDistkey) {
-					indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete,
-							updated));
-				}
+				// 複合インデックス: DISTKEY対象フォルダはDISTKEYの区画内、DISTKEYのないフォルダは親キーの下
+				// (DISTKEY対象フォルダのEntryは、DISTKEYの値がなくても空の値でDISTKEYが設定される)
+				indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete, updated));
 				continue;
 			}
 			indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete, updated));

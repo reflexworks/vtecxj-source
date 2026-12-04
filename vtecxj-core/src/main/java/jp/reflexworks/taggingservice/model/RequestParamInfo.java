@@ -493,7 +493,7 @@ public class RequestParamInfo implements RequestParam {
 						// 作成中のインデックスはソートに使用しない (インメモリソート)
 						pattern = null;
 					}
-					// DISTKEY + 複合インデックスによるソートかどうか (複合インデックスを優先)
+					// 複合インデックスによるソートかどうか (複合インデックスを優先)
 					indexSortIdx = getCompositeIndexSortIdx(conditionList0,
 							tmpSortCondition, templateIndexMap, buildingIndexItems);
 					if (indexSortIdx > -1) {
@@ -540,7 +540,7 @@ public class RequestParamInfo implements RequestParam {
 			if (indexSortIdx > -1) {
 				// インデックスソート
 				// ソート条件を先頭に移動させる
-				// (複合インデックスの場合は、DISTKEYと先頭項目の後ろのまま)
+				// (複合インデックスの場合は、DISTKEY・先頭項目の後ろのまま)
 				if (indexSortIdx > 0 && !isCompositeIndexSort) {
 					conditionList0.remove(indexSortIdx);
 					conditionList0.add(0, tmpSortCondition);
@@ -583,10 +583,11 @@ public class RequestParamInfo implements RequestParam {
 	}
 
 	/**
-	 * DISTKEY + 複合インデックスでソートできる場合、ソート条件の位置を返す.
+	 * 複合インデックスでソートできる場合、ソート条件の位置を返す.
 	 * <p>
 	 * 条件が「DISTKEY=値」「項目1=値」[「項目2=値」]「最後の項目のソート」の順に指定され、
 	 * 該当する複合インデックス(項目1+…+最後の項目)が定義されている場合が対象。
+	 * DISTKEYのないフォルダの場合は「DISTKEY=値」を除いた順。
 	 * </p>
 	 * @param conditionList 検索条件 (ソート条件を含む)
 	 * @param sortCondition ソート条件
@@ -597,28 +598,32 @@ public class RequestParamInfo implements RequestParam {
 	private int getCompositeIndexSortIdx(List<Condition> conditionList,
 			Condition sortCondition, Map<String, Pattern> templateIndexMap,
 			Set<String> buildingIndexItems) {
-		if (conditionList == null || conditionList.size() < 3) {
+		if (conditionList == null || conditionList.size() < 2) {
 			return -1;
 		}
-		// 先頭がDISTKEYの完全一致であること
-		Condition firstCondition = conditionList.get(0);
+		// DISTKEY対象フォルダは、先頭がDISTKEYの完全一致であること
+		int offset = 0;
 		List<String> distkeyItems = IndexUtil.getDistkeyItems(uri,
 				TaggingEnvUtil.getTemplateDistkeyMap(serviceName));
-		if (!Condition.EQUAL.equals(firstCondition.getEquations()) ||
-				!distkeyItems.contains(firstCondition.getProp())) {
-			return -1;
+		if (!distkeyItems.isEmpty()) {
+			Condition firstCondition = conditionList.get(0);
+			if (!Condition.EQUAL.equals(firstCondition.getEquations()) ||
+					!distkeyItems.contains(firstCondition.getProp())) {
+				return -1;
+			}
+			offset = 1;
 		}
 		List<String> compositeItems = IndexUtil.getCompositeIndexItems(uri,
 				templateIndexMap, buildingIndexItems);
 		for (String compositeItem : compositeItems) {
 			String[] parts = IndexUtil.getCompositeIndexParts(compositeItem);
-			int sortIdx = parts.length;
+			int sortIdx = parts.length - 1 + offset;
 			if (conditionList.size() <= sortIdx) {
 				continue;
 			}
 			boolean isMatch = true;
 			for (int i = 0; i < parts.length - 1; i++) {
-				Condition condition = conditionList.get(i + 1);
+				Condition condition = conditionList.get(i + offset);
 				if (!parts[i].equals(condition.getProp()) ||
 						!Condition.EQUAL.equals(condition.getEquations())) {
 					isMatch = false;
