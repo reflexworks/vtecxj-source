@@ -64,6 +64,11 @@ public interface SettingConst {
 	public static final String WSSE_WITHOUT_CAPTCHA = "_wsse.without.captcha";
 	/** RDB設定 */
 	public static final String RDB = "_rdb.";
+	/**
+	 * DISTKEY対象フォルダで通常インデックスも作成するフォルダの指定 (opt-in) 接頭辞.
+	 * _distkey.plainindex.{連番}={親キーの正規表現}
+	 */
+	public static final String DISTKEY_PLAININDEX_PREFIX = "_distkey.plainindex.";
 
 	/**
 	 * サービスの情報が存在する場合、システムの情報を無視する設定一覧.

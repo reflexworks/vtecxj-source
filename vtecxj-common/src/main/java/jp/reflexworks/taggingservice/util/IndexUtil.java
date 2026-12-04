@@ -4,8 +4,10 @@ import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,6 +28,24 @@ public class IndexUtil {
 	/** Date型インデックス項目のフォーマット */
 	public static final String INDEX_DATE_FORMAT = "yyyyMMddHHmmssSSS";
 
+	/** 複合インデックスの項目区切り文字 (テンプレートでの指定: 項目1+項目2[+項目3]) */
+	public static final String COMPOSITE_INDEX_DELIMITER = "+";
+	/** 複合インデックスの項目区切り文字 (正規表現) */
+	public static final String COMPOSITE_INDEX_DELIMITER_REGEX = "\\+";
+	/** 複合インデックスに指定できる最大項目数 */
+	public static final int COMPOSITE_INDEX_MAX = 3;
+	/**
+	 * 複合インデックスの値の区切り文字.
+	 * インデックスキーの selfid 区切り(\u0001)より大きく、各項目のインデックス値に現れない文字とする。
+	 */
+	public static final String COMPOSITE_VALUE_SEPARATOR = "\u0002";
+	/** 複合インデックスの前方一致範囲の終端 (COMPOSITE_VALUE_SEPARATORの次の文字) */
+	public static final String COMPOSITE_VALUE_SEPARATOR_END = "\u0003";
+	/** インデックス利用不可(作成中)項目の、親キーと項目名の区切り文字 */
+	public static final String UNAVAILABLE_ITEM_DELIMITER = "#";
+	/** 文字列型 */
+	private static final String META_TYPE_STRING = FeedTemplateConst.META_TYPE_STRING;
+
 	/**
 	 * フィード検索の条件指定を、各テーブルに合わせた形に変換する。
 	 * @param parentUri 親階層またはURI前方一致条件
@@ -42,6 +62,38 @@ public class IndexUtil {
 			List<Meta> metalist, Map<String, Pattern> templateIndexMap,
 			Map<String, Pattern> templateFullTextIndexMap,
 			Map<String, Pattern> templateDistkeyMap) {
+		return editCondition(parentUri, isUriForwardMatch, conditions, metalist,
+				templateIndexMap, templateFullTextIndexMap, templateDistkeyMap,
+				null, false);
+	}
+
+	/**
+	 * フィード検索の条件指定を、各テーブルに合わせた形に変換する。
+	 * <p>
+	 * 以下を考慮する。
+	 * <ul>
+	 *   <li>DISTKEY指定 + 複合インデックス (項目1+項目2[+項目3]) の利用</li>
+	 *   <li>作成中(building)のインデックスは使用しない (インメモリ検索)</li>
+	 *   <li>DISTKEY対象フォルダで通常インデックスを併用する設定 (opt-in)</li>
+	 * </ul>
+	 * </p>
+	 * @param parentUri 親階層またはURI前方一致条件
+	 * @param isUriForwardMatch URI前方一致検索の場合true
+	 * @param conditions 検索条件
+	 * @param metalist Metalist
+	 * @param templateIndexMap インデックス情報 キー:項目、値:URLパターン
+	 * @param templateFullTextIndexMap 全文検索インデックス情報 キー:項目、値:URLパターン
+	 * @param templateDistkeyMap DISTKEY情報 キー:項目、値:URLパターン
+	 * @param unavailableIndexItems 作成中のため使用できないインデックス ({親キー}#{項目名}) のセット
+	 * @param plainIndexWithDistkey DISTKEY対象フォルダで通常インデックスを併用する場合true
+	 * @return BDB用の検索条件
+	 */
+	public static EditedCondition editCondition(String parentUri,
+			boolean isUriForwardMatch, List<Condition> conditions,
+			List<Meta> metalist, Map<String, Pattern> templateIndexMap,
+			Map<String, Pattern> templateFullTextIndexMap,
+			Map<String, Pattern> templateDistkeyMap,
+			Set<String> unavailableIndexItems, boolean plainIndexWithDistkey) {
 
 		int conditionSize = 0;
 		if (conditions != null) {
@@ -165,6 +217,18 @@ public class IndexUtil {
 				} else {
 					firstCondition = null;
 				}
+
+				// DISTKEY + 複合インデックス
+				// 複合インデックスの最後の項目まで条件が指定されている場合のみ使用する。
+				if (conditionSize > 1) {
+					EditedCondition compositeCondition = editCompositeCondition(
+							parentUri, conditions.subList(1, conditionSize), metalist,
+							templateIndexMap, unavailableIndexItems,
+							distkeyItem, distkeyValue);
+					if (compositeCondition != null) {
+						return compositeCondition;
+					}
+				}
 			}
 
 			// 先頭の検索条件がインデックスに合致するか確認
@@ -172,10 +236,13 @@ public class IndexUtil {
 				String firstProp = firstCondition.getProp();
 				String firstOperation = firstCondition.getEquations();
 				boolean useIndex = false;
-				if (templateIndexMap != null && templateIndexMap.containsKey(firstProp)) {
+				if (templateIndexMap != null && templateIndexMap.containsKey(firstProp) &&
+						!isCompositeIndexItem(firstProp) &&
+						!isUnavailableIndexItem(parentUri, firstProp, unavailableIndexItems)) {
 					// DISTKEY対象URIであり、DISTKEYの指定がない場合はインデックスが作成されていないのでインメモリ検索
+					// (DISTKEY対象フォルダで通常インデックスを併用する設定の場合はインデックス検索)
 					if (distkeyItemsByUri != null && !distkeyItemsByUri.isEmpty() &&
-							StringUtils.isBlank(distkeyItem)) {
+							StringUtils.isBlank(distkeyItem) && !plainIndexWithDistkey) {
 						// インデックスではない。インメモリ検索。
 					} else {
 						// 以下の演算子のみインデックス対象
@@ -357,6 +424,311 @@ public class IndexUtil {
 	 */
 	private static String escapeProc(String text, String escapeStr) {
 		return text.replace(escapeStr, "\\" + escapeStr);
+	}
+
+	/**
+	 * DISTKEY + 複合インデックスの検索条件を編集する.
+	 * <p>
+	 * DISTKEYの次から、複合インデックスの項目順に条件が指定されている場合のみ複合インデックスを使用する。
+	 * <ul>
+	 *   <li>最後の項目より前の項目は完全一致(eq)であること</li>
+	 *   <li>最後の項目は eq、範囲(gt/ge/lt/le)、前方一致(fm、文字列のみ)、ソート(s) のいずれか</li>
+	 *   <li>途中の項目を飛ばした指定や、最後の項目の条件がない場合は使用しない(従来どおり単体インデックス)</li>
+	 * </ul>
+	 * 条件に合う複合インデックスが複数ある場合、項目数の多いものを優先する。
+	 * </p>
+	 * @param parentUri 親キー
+	 * @param conditions DISTKEYを除いた検索条件
+	 * @param metalist Metalist
+	 * @param templateIndexMap インデックス情報
+	 * @param unavailableIndexItems 作成中のインデックス
+	 * @param distkeyItem DISTKEY項目
+	 * @param distkeyValue DISTKEYの値 (インデックス用に編集済み)
+	 * @return 複合インデックスを使用する検索条件。使用しない場合null。
+	 */
+	private static EditedCondition editCompositeCondition(String parentUri,
+			List<Condition> conditions, List<Meta> metalist,
+			Map<String, Pattern> templateIndexMap, Set<String> unavailableIndexItems,
+			String distkeyItem, String distkeyValue) {
+		List<String> compositeItems = getCompositeIndexItems(parentUri, templateIndexMap,
+				unavailableIndexItems);
+		for (String compositeItem : compositeItems) {
+			EditedCondition editedCondition = editCompositeCondition(parentUri,
+					compositeItem, conditions, metalist, distkeyItem, distkeyValue);
+			if (editedCondition != null) {
+				return editedCondition;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 指定された複合インデックスで検索条件を編集する.
+	 * @param parentUri 親キー
+	 * @param compositeItem 複合インデックス項目名 (項目1+項目2[+項目3])
+	 * @param conditions DISTKEYを除いた検索条件
+	 * @param metalist Metalist
+	 * @param distkeyItem DISTKEY項目
+	 * @param distkeyValue DISTKEYの値
+	 * @return 複合インデックスを使用する検索条件。条件が合わない場合null。
+	 */
+	private static EditedCondition editCompositeCondition(String parentUri,
+			String compositeItem, List<Condition> conditions, List<Meta> metalist,
+			String distkeyItem, String distkeyValue) {
+		String[] parts = getCompositeIndexParts(compositeItem);
+		int partSize = parts.length;
+		if (conditions == null || conditions.size() < partSize) {
+			return null;
+		}
+		// 最後の項目より前は完全一致
+		StringBuilder prefixSb = new StringBuilder();
+		for (int j = 0; j < partSize - 1; j++) {
+			Condition condition = conditions.get(j);
+			if (!parts[j].equals(condition.getProp()) ||
+					!Condition.EQUAL.equals(condition.getEquations()) ||
+					StringUtils.isBlank(condition.getValue())) {
+				return null;
+			}
+			prefixSb.append(editIndexValue(parts[j], condition.getValue(), metalist));
+			prefixSb.append(COMPOSITE_VALUE_SEPARATOR);
+		}
+		String prefix = prefixSb.toString();
+		String lastProp = parts[partSize - 1];
+		Condition lastCondition = conditions.get(partSize - 1);
+		if (!lastProp.equals(lastCondition.getProp())) {
+			return null;
+		}
+		List<Condition> restConditions = new ArrayList<>(
+				conditions.subList(partSize, conditions.size()));
+		String lastOperation = lastCondition.getEquations();
+
+		// ソート指定の場合、同じ項目の追加条件があればその条件をインデックス条件とする。
+		if (Condition.ASC.equals(lastOperation)) {
+			Iterator<Condition> it = restConditions.iterator();
+			while (it.hasNext()) {
+				Condition subCondition = it.next();
+				String subOperation = subCondition.getEquations();
+				if (lastProp.equals(subCondition.getProp()) &&
+						(Condition.EQUAL.equals(subOperation) ||
+						 Condition.GREATER_THAN.equals(subOperation) ||
+						 Condition.GREATER_THAN_OR_EQUAL.equals(subOperation) ||
+						 Condition.LESS_THAN.equals(subOperation) ||
+						 Condition.LESS_THAN_OR_EQUAL.equals(subOperation) ||
+						 Condition.FORWARD_MATCH.equals(subOperation))) {
+					lastCondition = subCondition;
+					lastOperation = subOperation;
+					it.remove();
+					break;
+				}
+			}
+		}
+		Meta lastMeta = getMeta(metalist, lastProp);
+
+		Condition indexCondition = null;
+		Condition indexConditionRange = null;
+		if (Condition.ASC.equals(lastOperation)) {
+			// ソートのみ : 先頭項目の前方一致 (結果は最後の項目の昇順)
+			indexCondition = new Condition(compositeItem, Condition.FORWARD_MATCH, prefix);
+
+		} else if (Condition.EQUAL.equals(lastOperation)) {
+			indexCondition = new Condition(compositeItem, Condition.EQUAL,
+					prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist));
+
+		} else if (Condition.FORWARD_MATCH.equals(lastOperation)) {
+			// 前方一致は文字列項目のみ
+			if (lastMeta == null || !META_TYPE_STRING.equals(lastMeta.type)) {
+				return null;
+			}
+			indexCondition = new Condition(compositeItem, Condition.FORWARD_MATCH,
+					prefix + StringUtils.null2blank(lastCondition.getValue()));
+
+		} else if (Condition.GREATER_THAN.equals(lastOperation) ||
+				Condition.GREATER_THAN_OR_EQUAL.equals(lastOperation)) {
+			indexCondition = new Condition(compositeItem, lastOperation,
+					prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist));
+			Condition rangeCondition = removeRangeCondition(restConditions, lastProp,
+					Condition.LESS_THAN, Condition.LESS_THAN_OR_EQUAL);
+			if (rangeCondition != null) {
+				indexConditionRange = new Condition(compositeItem, rangeCondition.getEquations(),
+						prefix + editIndexValue(lastProp, rangeCondition.getValue(), metalist));
+			} else {
+				// 上限なし : 先頭項目の範囲内に限定する
+				indexConditionRange = new Condition(compositeItem, Condition.LESS_THAN_OR_EQUAL,
+						getCompositePrefixEnd(prefix));
+			}
+
+		} else if (Condition.LESS_THAN.equals(lastOperation) ||
+				Condition.LESS_THAN_OR_EQUAL.equals(lastOperation)) {
+			indexCondition = new Condition(compositeItem, lastOperation,
+					prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist));
+			Condition rangeCondition = removeRangeCondition(restConditions, lastProp,
+					Condition.GREATER_THAN, Condition.GREATER_THAN_OR_EQUAL);
+			if (rangeCondition != null) {
+				indexConditionRange = new Condition(compositeItem, rangeCondition.getEquations(),
+						prefix + editIndexValue(lastProp, rangeCondition.getValue(), metalist));
+			} else {
+				// 下限なし : 先頭項目の範囲内に限定する
+				indexConditionRange = new Condition(compositeItem,
+						Condition.GREATER_THAN_OR_EQUAL, prefix);
+			}
+
+		} else {
+			// その他の演算子は複合インデックス対象外
+			return null;
+		}
+
+		// 2番目以降の条件にソートが指定されていればエラー
+		for (Condition condition : restConditions) {
+			if (Condition.ASC.equals(condition.getEquations())) {
+				throw new IllegalParameterException("You can not specify sorting for the second and subsequent conditions.");
+			}
+		}
+
+		Meta compositeMeta = getMeta(metalist, compositeItem);
+		if (compositeMeta == null) {
+			compositeMeta = new Meta();
+			compositeMeta.name = compositeItem;
+			compositeMeta.level = -1;
+			compositeMeta.type = META_TYPE_STRING;
+		}
+		return new EditedCondition(parentUri, false, indexCondition,
+				indexConditionRange, compositeMeta,
+				restConditions.toArray(new Condition[0]), null,
+				distkeyItem, distkeyValue);
+	}
+
+	/**
+	 * 範囲指定の追加条件を抽出し、リストから除去する.
+	 * @param conditions 条件リスト
+	 * @param prop 項目名
+	 * @param operation1 演算子1
+	 * @param operation2 演算子2
+	 * @return 範囲指定の追加条件。なければnull。
+	 */
+	private static Condition removeRangeCondition(List<Condition> conditions, String prop,
+			String operation1, String operation2) {
+		Iterator<Condition> it = conditions.iterator();
+		while (it.hasNext()) {
+			Condition condition = it.next();
+			if (prop.equals(condition.getProp()) &&
+					(operation1.equals(condition.getEquations()) ||
+					 operation2.equals(condition.getEquations()))) {
+				it.remove();
+				return condition;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 複合インデックスの前方一致範囲の終端値を取得.
+	 * @param prefix 先頭項目の値 (末尾が区切り文字)
+	 * @return 前方一致範囲の終端値
+	 */
+	private static String getCompositePrefixEnd(String prefix) {
+		return prefix.substring(0, prefix.length() - COMPOSITE_VALUE_SEPARATOR.length()) +
+				COMPOSITE_VALUE_SEPARATOR_END;
+	}
+
+	/**
+	 * 複合インデックス項目かどうか.
+	 * @param name 項目名
+	 * @return 複合インデックス項目の場合true
+	 */
+	public static boolean isCompositeIndexItem(String name) {
+		return name != null && name.indexOf(COMPOSITE_INDEX_DELIMITER) > 0;
+	}
+
+	/**
+	 * 複合インデックス項目名を構成項目に分割する.
+	 * @param name 複合インデックス項目名
+	 * @return 構成項目
+	 */
+	public static String[] getCompositeIndexParts(String name) {
+		return name.split(COMPOSITE_INDEX_DELIMITER_REGEX);
+	}
+
+	/**
+	 * 指定された親キーで使用可能な複合インデックス項目を取得.
+	 * 項目数の多い順に返す。
+	 * @param parentUri 親キー
+	 * @param templateIndexMap インデックス情報
+	 * @param unavailableIndexItems 作成中のインデックス
+	 * @return 複合インデックス項目リスト
+	 */
+	public static List<String> getCompositeIndexItems(String parentUri,
+			Map<String, Pattern> templateIndexMap, Set<String> unavailableIndexItems) {
+		List<String> items = new ArrayList<>();
+		if (templateIndexMap == null) {
+			return items;
+		}
+		for (Map.Entry<String, Pattern> mapEntry : templateIndexMap.entrySet()) {
+			String item = mapEntry.getKey();
+			if (!isCompositeIndexItem(item)) {
+				continue;
+			}
+			if (isUnavailableIndexItem(parentUri, item, unavailableIndexItems)) {
+				continue;
+			}
+			Matcher matcher = mapEntry.getValue().matcher(parentUri);
+			if (matcher.matches()) {
+				items.add(item);
+			}
+		}
+		items.sort((a, b) -> {
+			int cmp = getCompositeIndexParts(b).length - getCompositeIndexParts(a).length;
+			return cmp != 0 ? cmp : a.compareTo(b);
+		});
+		return items;
+	}
+
+	/**
+	 * 複合インデックスの値を生成する.
+	 * 各項目の値をインデックス用文字列に変換し、区切り文字で連結する。
+	 * @param values 各項目の値 (項目順)
+	 * @return 複合インデックスの値。いずれかの値がnullの場合はnull。
+	 */
+	public static String createCompositeIndexValue(Object[] values) {
+		if (values == null || values.length == 0) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder();
+		for (int j = 0; j < values.length; j++) {
+			Object value = values[j];
+			if (value == null) {
+				return null;
+			}
+			if (j > 0) {
+				sb.append(COMPOSITE_VALUE_SEPARATOR);
+			}
+			sb.append(editIndexValue(value));
+		}
+		return sb.toString();
+	}
+
+	/**
+	 * 作成中(building)のため使用できないインデックスかどうか.
+	 * @param parentUri 親キー
+	 * @param item 項目名
+	 * @param unavailableIndexItems 作成中のインデックス ({親キー}#{項目名}) のセット
+	 * @return 使用できない場合true
+	 */
+	public static boolean isUnavailableIndexItem(String parentUri, String item,
+			Set<String> unavailableIndexItems) {
+		if (unavailableIndexItems == null || unavailableIndexItems.isEmpty()) {
+			return false;
+		}
+		return unavailableIndexItems.contains(getIndexStatusKey(parentUri, item));
+	}
+
+	/**
+	 * インデックス状態管理のキーを取得.
+	 * @param parentUri 親キー
+	 * @param item 項目名
+	 * @return {親キー}#{項目名}
+	 */
+	public static String getIndexStatusKey(String parentUri, String item) {
+		return TaggingEntryUtil.removeLastSlash(parentUri) + UNAVAILABLE_ITEM_DELIMITER + item;
 	}
 
 	/**

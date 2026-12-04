@@ -2,6 +2,7 @@ package jp.reflexworks.taggingservice.plugin;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import jp.reflexworks.atom.entry.EntryBase;
@@ -56,6 +57,13 @@ public interface ResourceMapperManager extends SettingService {
 	 * @return テンプレート項目のDISTKEYを格納したMap
 	 */
 	public Map<String, Pattern> getTemplateDistkeyMap(String serviceName);
+
+	/**
+	 * 作成中(building)のため検索に使用できないインデックスを取得.
+	 * @param serviceName サービス名
+	 * @return 作成中インデックス ({親キー}#{項目名}) のセット。ない場合は空のセット。
+	 */
+	public Set<String> getBuildingIndexItems(String serviceName);
 
 	/**
 	 * テンプレートエントリーのキーであればtrueを返却します.

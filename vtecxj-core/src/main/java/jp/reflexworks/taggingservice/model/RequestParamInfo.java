@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,7 +22,9 @@ import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.IllegalParameterException;
 import jp.reflexworks.taggingservice.util.Constants;
+import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.reflexworks.taggingservice.util.TaggingIndexUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
@@ -455,6 +458,7 @@ public class RequestParamInfo implements RequestParam {
 		// インメモリソートの場合、conditionsリストから外し、インメモリソート条件項目に設定する。
 		if (tmpSortCondition != null) {
 			int indexSortIdx = -1;
+			boolean isCompositeIndexSort = false;
 			List<Condition> conditionList0 = null;
 			// インデックスソートの条件
 			// ・URL前方一致検索ではない
@@ -480,8 +484,21 @@ public class RequestParamInfo implements RequestParam {
 					// インデックス指定されているか判定
 					Map<String, Pattern> templateIndexMap =
 							TaggingEnvUtil.getTemplateIndexMap(serviceName);
+					// 作成中(building)のインデックス
+					Set<String> buildingIndexItems =
+							TaggingIndexUtil.getBuildingIndexItems(serviceName);
 					Pattern pattern = templateIndexMap.get(tmpSortCondition.getProp());
-					if (pattern != null) {
+					if (IndexUtil.isUnavailableIndexItem(uri, tmpSortCondition.getProp(),
+							buildingIndexItems)) {
+						// 作成中のインデックスはソートに使用しない (インメモリソート)
+						pattern = null;
+					}
+					// DISTKEY + 複合インデックスによるソートかどうか (複合インデックスを優先)
+					indexSortIdx = getCompositeIndexSortIdx(conditionList0,
+							tmpSortCondition, templateIndexMap, buildingIndexItems);
+					if (indexSortIdx > -1) {
+						isCompositeIndexSort = true;
+					} else if (pattern != null) {
 						Matcher matcher = pattern.matcher(uri);
 						if (matcher.matches()) {
 							// ソートの指定前にインデックス項目の検索条件がないか判定
@@ -523,7 +540,8 @@ public class RequestParamInfo implements RequestParam {
 			if (indexSortIdx > -1) {
 				// インデックスソート
 				// ソート条件を先頭に移動させる
-				if (indexSortIdx > 0) {
+				// (複合インデックスの場合は、DISTKEYと先頭項目の後ろのまま)
+				if (indexSortIdx > 0 && !isCompositeIndexSort) {
 					conditionList0.remove(indexSortIdx);
 					conditionList0.add(0, tmpSortCondition);
 				}
@@ -562,6 +580,57 @@ public class RequestParamInfo implements RequestParam {
 		if (!conditions.isEmpty()) {
 			this.conditions = conditions;
 		}
+	}
+
+	/**
+	 * DISTKEY + 複合インデックスでソートできる場合、ソート条件の位置を返す.
+	 * <p>
+	 * 条件が「DISTKEY=値」「項目1=値」[「項目2=値」]「最後の項目のソート」の順に指定され、
+	 * 該当する複合インデックス(項目1+…+最後の項目)が定義されている場合が対象。
+	 * </p>
+	 * @param conditionList 検索条件 (ソート条件を含む)
+	 * @param sortCondition ソート条件
+	 * @param templateIndexMap インデックス情報
+	 * @param buildingIndexItems 作成中のインデックス
+	 * @return ソート条件の位置。複合インデックスでソートできない場合-1。
+	 */
+	private int getCompositeIndexSortIdx(List<Condition> conditionList,
+			Condition sortCondition, Map<String, Pattern> templateIndexMap,
+			Set<String> buildingIndexItems) {
+		if (conditionList == null || conditionList.size() < 3) {
+			return -1;
+		}
+		// 先頭がDISTKEYの完全一致であること
+		Condition firstCondition = conditionList.get(0);
+		List<String> distkeyItems = IndexUtil.getDistkeyItems(uri,
+				TaggingEnvUtil.getTemplateDistkeyMap(serviceName));
+		if (!Condition.EQUAL.equals(firstCondition.getEquations()) ||
+				!distkeyItems.contains(firstCondition.getProp())) {
+			return -1;
+		}
+		List<String> compositeItems = IndexUtil.getCompositeIndexItems(uri,
+				templateIndexMap, buildingIndexItems);
+		for (String compositeItem : compositeItems) {
+			String[] parts = IndexUtil.getCompositeIndexParts(compositeItem);
+			int sortIdx = parts.length;
+			if (conditionList.size() <= sortIdx) {
+				continue;
+			}
+			boolean isMatch = true;
+			for (int i = 0; i < parts.length - 1; i++) {
+				Condition condition = conditionList.get(i + 1);
+				if (!parts[i].equals(condition.getProp()) ||
+						!Condition.EQUAL.equals(condition.getEquations())) {
+					isMatch = false;
+					break;
+				}
+			}
+			if (isMatch && sortCondition.equals(conditionList.get(sortIdx)) &&
+					parts[parts.length - 1].equals(sortCondition.getProp())) {
+				return sortIdx;
+			}
+		}
+		return -1;
 	}
 
 	/**

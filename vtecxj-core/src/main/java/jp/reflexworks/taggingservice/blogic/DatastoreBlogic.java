@@ -9,6 +9,9 @@ import java.util.Set;
 import java.util.concurrent.Future;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import jp.reflexworks.atom.api.AtomConst;
 import jp.reflexworks.atom.api.Condition;
 import jp.reflexworks.atom.entry.Category;
@@ -37,8 +40,10 @@ import jp.reflexworks.taggingservice.sys.SystemContext;
 import jp.reflexworks.taggingservice.util.AuthenticationUtil;
 import jp.reflexworks.taggingservice.util.CheckUtil;
 import jp.reflexworks.taggingservice.util.Constants;
+import jp.reflexworks.taggingservice.util.IndexStatusUtil;
 import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingIndexUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
@@ -46,6 +51,9 @@ import jp.sourceforge.reflex.util.StringUtils;
  * データストア呼び出しのためのビジネスロジック.
  */
 public class DatastoreBlogic {
+
+	/** ロガー. */
+	private final Logger logger = LoggerFactory.getLogger(this.getClass());
 
 	/**
 	 * Entry検索
@@ -360,6 +368,9 @@ public class DatastoreBlogic {
 		List<UpdatedInfo> updatedInfos = datastoreManager.post(feed, parentUri, ext, 
 				serviceName, tmpAuth, requestInfo, connectionInfo);
 
+		// テンプレート更新の場合、追加・変更されたインデックスを作成中(building)にする
+		afterUpdateIndexStatus(updatedInfos, tmpAuth, requestInfo, connectionInfo);
+
 		// Entry編集 (項目ACL適用)
 		return editUpdatedInfo(updatedInfos, false, tmpAuth, requestInfo, connectionInfo);
 	}
@@ -396,6 +407,9 @@ public class DatastoreBlogic {
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
 		List<UpdatedInfo> updatedInfos = datastoreManager.put(feed, parentUri,
 				updateAllIndex, serviceName, tmpAuth, requestInfo, connectionInfo);
+
+		// テンプレート更新の場合、追加・変更されたインデックスを作成中(building)にする
+		afterUpdateIndexStatus(updatedInfos, tmpAuth, requestInfo, connectionInfo);
 
 		// Entry編集 (項目ACL適用)
 		return editUpdatedInfo(updatedInfos, false, tmpAuth, requestInfo, connectionInfo);
@@ -834,6 +848,26 @@ public class DatastoreBlogic {
 	}
 	
 	/**
+	 * テンプレート更新後のインデックス状態更新.
+	 * 状態の更新に失敗してもテンプレート更新は成功として扱う。(ログを出力する)
+	 * @param updatedInfos 更新情報
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	private void afterUpdateIndexStatus(List<UpdatedInfo> updatedInfos,
+			ReflexAuthentication auth, RequestInfo requestInfo,
+			ConnectionInfo connectionInfo) {
+		try {
+			IndexStatusUtil.afterUpdate(updatedInfos, auth, requestInfo, connectionInfo);
+		} catch (IOException | TaggingException | RuntimeException e) {
+			logger.warn(LogUtil.getRequestInfoStr(requestInfo) +
+					"[afterUpdateIndexStatus] Failed to update index status. " +
+					e.getClass().getSimpleName() + ": " + e.getMessage(), e);
+		}
+	}
+
+	/**
 	 * Bulk PUT時のチェック
 	 *   /_settings/template の更新は不可とする。
 	 * @param feed Feed
@@ -1252,7 +1286,9 @@ public class DatastoreBlogic {
 
 				EditedCondition editedCondition = IndexUtil.editCondition(uri,
 						isUrlForwardMatch, conditions, metalist,
-						templateIndexMap, templateFullTextIndexMap, templateDistkeyMap);
+						templateIndexMap, templateFullTextIndexMap, templateDistkeyMap,
+						TaggingIndexUtil.getBuildingIndexItems(serviceName),
+						!isUrlForwardMatch && TaggingIndexUtil.isPlainIndexWithDistkey(uri, serviceName));
 				StringBuilder sb = new StringBuilder();
 				if (editedCondition.getFtCondition() != null) {
 					sb.append(DatastoreConst.MSG_CHECKINDEX_FULLTEXTINDEX);
