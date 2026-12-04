@@ -8,7 +8,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -458,7 +457,6 @@ public class RequestParamInfo implements RequestParam {
 		// インメモリソートの場合、conditionsリストから外し、インメモリソート条件項目に設定する。
 		if (tmpSortCondition != null) {
 			int indexSortIdx = -1;
-			boolean isCompositeIndexSort = false;
 			List<Condition> conditionList0 = null;
 			// インデックスソートの条件
 			// ・URL前方一致検索ではない
@@ -466,7 +464,7 @@ public class RequestParamInfo implements RequestParam {
 			// ・昇順ソートである
 			// ・インデックス指定されている
 			// ・全文検索指定がない
-			// ・ソートの指定前にインデックス項目の検索条件がない
+			// ・ソート項目を含むインデックスを選べる (インデックス条件の自動選択)
 
 			// URL前方一致検索ではなく、OR検索ではなく、昇順ソートであるか判定
 			if (!isUrlForwardMatch && conditions.size() == 1 &&
@@ -487,64 +485,23 @@ public class RequestParamInfo implements RequestParam {
 					// 作成中(building)のインデックス
 					Set<String> buildingIndexItems =
 							TaggingIndexUtil.getBuildingIndexItems(serviceName);
-					Pattern pattern = templateIndexMap.get(tmpSortCondition.getProp());
-					if (IndexUtil.isUnavailableIndexItem(uri, tmpSortCondition.getProp(),
-							buildingIndexItems)) {
-						// 作成中のインデックスはソートに使用しない (インメモリソート)
-						pattern = null;
-					}
-					// 複合インデックスによるソートかどうか (複合インデックスを優先)
-					indexSortIdx = getCompositeIndexSortIdx(conditionList0,
-							tmpSortCondition, templateIndexMap, buildingIndexItems);
-					if (indexSortIdx > -1) {
-						isCompositeIndexSort = true;
-					} else if (pattern != null) {
-						Matcher matcher = pattern.matcher(uri);
-						if (matcher.matches()) {
-							// ソートの指定前にインデックス項目の検索条件がないか判定
-							//for (Condition tmpCondition : conditionList) {
-							int size = conditionList0.size();
-							for (int i = 0; i < size; i++) {
-								Condition tmpCondition = conditionList0.get(i);
-								if (tmpSortCondition.equals(tmpCondition)) {
-									indexSortIdx = i;
-									break;
-								} else {
-									// ソート指定前の条件指定
-									// インデックス項目かどうかチェック
-									String equation = tmpCondition.getEquations();
-									if (equation.equals(Condition.EQUAL) ||
-											equation.equals(Condition.GREATER_THAN) ||
-											equation.equals(Condition.GREATER_THAN_OR_EQUAL) ||
-											equation.equals(Condition.LESS_THAN) ||
-											equation.equals(Condition.LESS_THAN_OR_EQUAL) ||
-											equation.equals(Condition.FORWARD_MATCH)) {
-										Pattern tmpPattern = templateIndexMap.get(tmpCondition.getProp());
-										if (tmpPattern != null) {
-											Matcher tmpMatcher = tmpPattern.matcher(uri);
-											if (tmpMatcher.matches()) {
-												// インデックス項目
-												// ソート条件よりインデックス条件が先に指定されているため、
-												// インデックスソートではない。
-												break;
-											}
-										}
-									}
-								}
-							}
-						}
+					// インデックス条件の自動選択 : ソート項目を含むインデックスが選べればインデックスソート
+					// (条件の並べ替えは IndexUtil.editCondition で行うため、ここでは移動しない)
+					IndexUtil.IndexSelection selection = IndexUtil.selectIndexConditions(
+							uri, conditionList0,
+							TaggingEnvUtil.getResourceMapper(serviceName).getMetalist(),
+							templateIndexMap, TaggingEnvUtil.getTemplateDistkeyMap(serviceName),
+							buildingIndexItems,
+							TaggingIndexUtil.isPlainIndexWithDistkey(uri, serviceName));
+					if (selection.isSortByIndex()) {
+						indexSortIdx = conditionList0.indexOf(tmpSortCondition);
 					}
 				}
 			}
 
 			if (indexSortIdx > -1) {
 				// インデックスソート
-				// ソート条件を先頭に移動させる
-				// (複合インデックスの場合は、DISTKEY・先頭項目の後ろのまま)
-				if (indexSortIdx > 0 && !isCompositeIndexSort) {
-					conditionList0.remove(indexSortIdx);
-					conditionList0.add(0, tmpSortCondition);
-				}
+				// (使用するインデックスの条件が先頭になるよう IndexUtil.editCondition で並べ替える)
 			} else {
 				// インメモリソート
 				this.memorySortCondition = tmpSortCondition;
@@ -580,62 +537,6 @@ public class RequestParamInfo implements RequestParam {
 		if (!conditions.isEmpty()) {
 			this.conditions = conditions;
 		}
-	}
-
-	/**
-	 * 複合インデックスでソートできる場合、ソート条件の位置を返す.
-	 * <p>
-	 * 条件が「DISTKEY=値」「項目1=値」[「項目2=値」]「最後の項目のソート」の順に指定され、
-	 * 該当する複合インデックス(項目1+…+最後の項目)が定義されている場合が対象。
-	 * DISTKEYのないフォルダの場合は「DISTKEY=値」を除いた順。
-	 * </p>
-	 * @param conditionList 検索条件 (ソート条件を含む)
-	 * @param sortCondition ソート条件
-	 * @param templateIndexMap インデックス情報
-	 * @param buildingIndexItems 作成中のインデックス
-	 * @return ソート条件の位置。複合インデックスでソートできない場合-1。
-	 */
-	private int getCompositeIndexSortIdx(List<Condition> conditionList,
-			Condition sortCondition, Map<String, Pattern> templateIndexMap,
-			Set<String> buildingIndexItems) {
-		if (conditionList == null || conditionList.size() < 2) {
-			return -1;
-		}
-		// DISTKEY対象フォルダは、先頭がDISTKEYの完全一致であること
-		int offset = 0;
-		List<String> distkeyItems = IndexUtil.getDistkeyItems(uri,
-				TaggingEnvUtil.getTemplateDistkeyMap(serviceName));
-		if (!distkeyItems.isEmpty()) {
-			Condition firstCondition = conditionList.get(0);
-			if (!Condition.EQUAL.equals(firstCondition.getEquations()) ||
-					!distkeyItems.contains(firstCondition.getProp())) {
-				return -1;
-			}
-			offset = 1;
-		}
-		List<String> compositeItems = IndexUtil.getCompositeIndexItems(uri,
-				templateIndexMap, buildingIndexItems);
-		for (String compositeItem : compositeItems) {
-			String[] parts = IndexUtil.getCompositeIndexParts(compositeItem);
-			int sortIdx = parts.length - 1 + offset;
-			if (conditionList.size() <= sortIdx) {
-				continue;
-			}
-			boolean isMatch = true;
-			for (int i = 0; i < parts.length - 1; i++) {
-				Condition condition = conditionList.get(i + offset);
-				if (!parts[i].equals(condition.getProp()) ||
-						!Condition.EQUAL.equals(condition.getEquations())) {
-					isMatch = false;
-					break;
-				}
-			}
-			if (isMatch && sortCondition.equals(conditionList.get(sortIdx)) &&
-					parts[parts.length - 1].equals(sortCondition.getProp())) {
-				return sortIdx;
-			}
-		}
-		return -1;
 	}
 
 	/**

@@ -94,6 +94,37 @@ public class IndexUtil {
 			Map<String, Pattern> templateFullTextIndexMap,
 			Map<String, Pattern> templateDistkeyMap,
 			Set<String> unavailableIndexItems, boolean plainIndexWithDistkey) {
+		return editCondition(parentUri, isUriForwardMatch, conditions, metalist,
+				templateIndexMap, templateFullTextIndexMap, templateDistkeyMap,
+				unavailableIndexItems, plainIndexWithDistkey, true);
+	}
+
+	/**
+	 * フィード検索の条件指定を、各テーブルに合わせた形に変換する。
+	 * <p>
+	 * isAutoSelect が true の場合、条件の並び順ではなく条件の集合から使用するインデックスを選ぶ。
+	 * (選んだインデックスの条件が先頭になるよう条件を並べ替えてから、従来の判定を行う)
+	 * 通常の検索は自動選択を行う(他のオーバーロードは isAutoSelect=true)。
+	 * </p>
+	 * @param parentUri 親階層またはURI前方一致条件
+	 * @param isUriForwardMatch URI前方一致検索の場合true
+	 * @param conditions 検索条件
+	 * @param metalist Metalist
+	 * @param templateIndexMap インデックス情報 キー:項目、値:URLパターン
+	 * @param templateFullTextIndexMap 全文検索インデックス情報 キー:項目、値:URLパターン
+	 * @param templateDistkeyMap DISTKEY情報 キー:項目、値:URLパターン
+	 * @param unavailableIndexItems 作成中のため使用できないインデックス ({親キー}#{項目名}) のセット
+	 * @param plainIndexWithDistkey DISTKEY対象フォルダで通常インデックスを併用する場合true
+	 * @param isAutoSelect インデックスに使う条件を自動で選ぶ場合true
+	 * @return BDB用の検索条件
+	 */
+	public static EditedCondition editCondition(String parentUri,
+			boolean isUriForwardMatch, List<Condition> conditions,
+			List<Meta> metalist, Map<String, Pattern> templateIndexMap,
+			Map<String, Pattern> templateFullTextIndexMap,
+			Map<String, Pattern> templateDistkeyMap,
+			Set<String> unavailableIndexItems, boolean plainIndexWithDistkey,
+			boolean isAutoSelect) {
 
 		int conditionSize = 0;
 		if (conditions != null) {
@@ -201,6 +232,12 @@ public class IndexUtil {
 			}
 
 		} else if (conditionSize > 0) {
+			// インデックスに使う条件の自動選択 : 選んだ条件が先頭になるよう並べ替える
+			if (isAutoSelect) {
+				conditions = selectIndexConditions(parentUri, conditions, metalist,
+						templateIndexMap, templateDistkeyMap, unavailableIndexItems,
+						plainIndexWithDistkey).getConditions();
+			}
 			// 先頭の検索条件がDISTKEY指定かどうかチェック
 			int i = 0;
 			Condition firstCondition = conditions.get(i);
@@ -433,6 +470,290 @@ public class IndexUtil {
 	 */
 	private static String escapeProc(String text, String escapeStr) {
 		return text.replace(escapeStr, "\\" + escapeStr);
+	}
+
+	/**
+	 * インデックス条件の自動選択の結果.
+	 */
+	public static class IndexSelection {
+		/** 並べ替えた検索条件 */
+		private final List<Condition> conditions;
+		/** ソート条件をインデックスで処理できる場合true */
+		private final boolean sortByIndex;
+
+		/**
+		 * コンストラクタ.
+		 * @param conditions 並べ替えた検索条件
+		 * @param sortByIndex ソート条件をインデックスで処理できる場合true
+		 */
+		IndexSelection(List<Condition> conditions, boolean sortByIndex) {
+			this.conditions = conditions;
+			this.sortByIndex = sortByIndex;
+		}
+
+		/**
+		 * 並べ替えた検索条件を取得.
+		 * DISTKEY、選んだインデックスの条件、その他の条件(元の順)の順。
+		 * @return 並べ替えた検索条件
+		 */
+		public List<Condition> getConditions() {
+			return conditions;
+		}
+
+		/**
+		 * ソート条件をインデックスで処理できるかどうか.
+		 * @return ソート条件をインデックスで処理できる場合true (ソート条件がない場合false)
+		 */
+		public boolean isSortByIndex() {
+			return sortByIndex;
+		}
+	}
+
+	/**
+	 * インデックスに使う条件を自動で選ぶ.
+	 * <p>
+	 * 条件の並び順ではなく条件の集合から、以下の優先順で使用するインデックスを選ぶ。
+	 * <ol>
+	 *   <li>DISTKEYの完全一致条件は位置に関係なく抽出する。</li>
+	 *   <li>複合インデックス : 構成項目の条件がそろっているもの(最後の項目より前は完全一致、
+	 *       最後の項目は完全一致・前方一致(文字列)・範囲・ソート)。項目数の多いものを優先する。</li>
+	 *   <li>単体インデックスの完全一致</li>
+	 *   <li>単体インデックスの前方一致</li>
+	 *   <li>単体インデックスの範囲</li>
+	 * </ol>
+	 * 同じ優先度の単体インデックスが複数ある場合は、条件の並びが先のものを選ぶ。
+	 * ソート条件がある場合は、ソート項目を含むインデックス(複合インデックスは最後の項目)に限る。
+	 * 作成中(building)のインデックスは選ばない。
+	 * DISTKEY対象フォルダでDISTKEYの指定がない場合、通常インデックスを併用する設定でなければ選ばない。
+	 * (複合インデックスはDISTKEYの指定が必要)
+	 * </p>
+	 * @param parentUri 親キー
+	 * @param conditions 検索条件
+	 * @param metalist Metalist
+	 * @param templateIndexMap インデックス情報
+	 * @param templateDistkeyMap DISTKEY情報
+	 * @param unavailableIndexItems 作成中のインデックス
+	 * @param plainIndexWithDistkey DISTKEY対象フォルダで通常インデックスを併用する場合true
+	 * @return 選択結果 (並べ替えた検索条件と、ソートをインデックスで処理できるかどうか)
+	 */
+	public static IndexSelection selectIndexConditions(String parentUri,
+			List<Condition> conditions, List<Meta> metalist,
+			Map<String, Pattern> templateIndexMap, Map<String, Pattern> templateDistkeyMap,
+			Set<String> unavailableIndexItems, boolean plainIndexWithDistkey) {
+		if (conditions == null || conditions.isEmpty()) {
+			return new IndexSelection(conditions, false);
+		}
+		String tmpParentUri = TaggingEntryUtil.removeLastSlash(parentUri);
+		List<String> distkeyItems = templateDistkeyMap != null ?
+				getDistkeyItems(tmpParentUri, templateDistkeyMap) : new ArrayList<>();
+		boolean isDistkeyFolder = !distkeyItems.isEmpty();
+
+		// DISTKEYの完全一致条件 (位置に関係なく先頭のもの)
+		Condition distkeyCondition = null;
+		List<Condition> restConditions = new ArrayList<>();
+		for (Condition condition : conditions) {
+			if (distkeyCondition == null && isDistkeyFolder &&
+					Condition.EQUAL.equals(condition.getEquations()) &&
+					distkeyItems.contains(condition.getProp())) {
+				distkeyCondition = condition;
+			} else {
+				restConditions.add(condition);
+			}
+		}
+		// ソート条件
+		Condition sortCondition = null;
+		for (Condition condition : restConditions) {
+			if (Condition.ASC.equals(condition.getEquations())) {
+				sortCondition = condition;
+				break;
+			}
+		}
+
+		List<Condition> selected = null;
+		// 複合インデックス (DISTKEY対象フォルダはDISTKEYの指定が必要)
+		if (!isDistkeyFolder || distkeyCondition != null) {
+			for (String compositeItem : getCompositeIndexItems(tmpParentUri, templateIndexMap,
+					unavailableIndexItems)) {
+				selected = selectCompositeConditions(compositeItem, restConditions,
+						sortCondition, metalist);
+				if (selected != null) {
+					break;
+				}
+			}
+		}
+		// 単体インデックス
+		if (selected == null &&
+				(!isDistkeyFolder || distkeyCondition != null || plainIndexWithDistkey)) {
+			if (sortCondition != null) {
+				if (isUsableSingleIndex(tmpParentUri, sortCondition.getProp(),
+						templateIndexMap, unavailableIndexItems)) {
+					selected = new ArrayList<>();
+					selected.add(sortCondition);
+				}
+			} else {
+				String[][] priorities = {
+					{Condition.EQUAL},
+					{Condition.FORWARD_MATCH},
+					{Condition.GREATER_THAN, Condition.GREATER_THAN_OR_EQUAL,
+						Condition.LESS_THAN, Condition.LESS_THAN_OR_EQUAL},
+				};
+				for (String[] operations : priorities) {
+					for (Condition condition : restConditions) {
+						if (containsOperation(operations, condition.getEquations()) &&
+								isUsableSingleIndex(tmpParentUri, condition.getProp(),
+										templateIndexMap, unavailableIndexItems)) {
+							selected = new ArrayList<>();
+							selected.add(condition);
+							break;
+						}
+					}
+					if (selected != null) {
+						break;
+					}
+				}
+			}
+		}
+
+		// 並べ替え : DISTKEY、選んだ条件、その他の条件(元の順)
+		List<Condition> retConditions = new ArrayList<>();
+		if (distkeyCondition != null) {
+			retConditions.add(distkeyCondition);
+		}
+		if (selected != null) {
+			retConditions.addAll(selected);
+		}
+		for (Condition condition : restConditions) {
+			if (selected == null || !containsInstance(selected, condition)) {
+				retConditions.add(condition);
+			}
+		}
+		boolean sortByIndex = sortCondition != null && selected != null &&
+				containsInstance(selected, sortCondition);
+		return new IndexSelection(retConditions, sortByIndex);
+	}
+
+	/**
+	 * 複合インデックスに使う条件を選ぶ.
+	 * @param compositeItem 複合インデックス項目名
+	 * @param conditions DISTKEYを除いた検索条件
+	 * @param sortCondition ソート条件 (なければnull)
+	 * @param metalist Metalist
+	 * @return 複合インデックスの項目順に並べた条件。条件がそろわない場合null。
+	 */
+	private static List<Condition> selectCompositeConditions(String compositeItem,
+			List<Condition> conditions, Condition sortCondition, List<Meta> metalist) {
+		String[] parts = getCompositeIndexParts(compositeItem);
+		List<Condition> selected = new ArrayList<>();
+		// 最後の項目より前は完全一致
+		for (int i = 0; i < parts.length - 1; i++) {
+			Condition found = null;
+			for (Condition condition : conditions) {
+				if (parts[i].equals(condition.getProp()) &&
+						Condition.EQUAL.equals(condition.getEquations()) &&
+						!StringUtils.isBlank(condition.getValue()) &&
+						!containsInstance(selected, condition)) {
+					found = condition;
+					break;
+				}
+			}
+			if (found == null) {
+				return null;
+			}
+			selected.add(found);
+		}
+		// 最後の項目
+		String lastProp = parts[parts.length - 1];
+		Condition lastCondition = null;
+		if (sortCondition != null) {
+			// ソート条件がある場合は最後の項目のソートであること
+			if (!lastProp.equals(sortCondition.getProp())) {
+				return null;
+			}
+			lastCondition = sortCondition;
+		} else {
+			Meta lastMeta = getMeta(metalist, lastProp);
+			boolean isString = lastMeta != null &&
+					META_TYPE_STRING.equals(lastMeta.type);
+			String[][] priorities = {
+				{Condition.EQUAL},
+				{Condition.FORWARD_MATCH},
+				{Condition.GREATER_THAN, Condition.GREATER_THAN_OR_EQUAL,
+					Condition.LESS_THAN, Condition.LESS_THAN_OR_EQUAL},
+			};
+			for (String[] operations : priorities) {
+				for (Condition condition : conditions) {
+					if (lastProp.equals(condition.getProp()) &&
+							containsOperation(operations, condition.getEquations()) &&
+							!containsInstance(selected, condition)) {
+						if (Condition.FORWARD_MATCH.equals(condition.getEquations()) &&
+								!isString) {
+							continue;
+						}
+						lastCondition = condition;
+						break;
+					}
+				}
+				if (lastCondition != null) {
+					break;
+				}
+			}
+		}
+		if (lastCondition == null) {
+			return null;
+		}
+		selected.add(lastCondition);
+		return selected;
+	}
+
+	/**
+	 * 単体インデックスとして使用できる項目かどうか.
+	 * @param parentUri 親キー
+	 * @param prop 項目名
+	 * @param templateIndexMap インデックス情報
+	 * @param unavailableIndexItems 作成中のインデックス
+	 * @return 使用できる場合true
+	 */
+	private static boolean isUsableSingleIndex(String parentUri, String prop,
+			Map<String, Pattern> templateIndexMap, Set<String> unavailableIndexItems) {
+		if (templateIndexMap == null || prop == null || isCompositeIndexItem(prop)) {
+			return false;
+		}
+		Pattern pattern = templateIndexMap.get(prop);
+		if (pattern == null || isUnavailableIndexItem(parentUri, prop, unavailableIndexItems)) {
+			return false;
+		}
+		return pattern.matcher(parentUri).matches();
+	}
+
+	/**
+	 * 演算子が指定されたもののいずれかかどうか.
+	 * @param operations 演算子リスト
+	 * @param operation 演算子
+	 * @return いずれかに一致する場合true
+	 */
+	private static boolean containsOperation(String[] operations, String operation) {
+		for (String tmp : operations) {
+			if (tmp.equals(operation)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * リストに同じインスタンスが含まれるかどうか.
+	 * (同じ内容の条件が複数指定された場合を区別するため、equalsではなく参照で比較する)
+	 * @param conditions 条件リスト
+	 * @param condition 条件
+	 * @return 含まれる場合true
+	 */
+	private static boolean containsInstance(List<Condition> conditions, Condition condition) {
+		for (Condition tmp : conditions) {
+			if (tmp == condition) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
