@@ -31,10 +31,10 @@ echo '[bdb batch] BDBバックアップ実行 開始'
 ./exec_bdb_backup.sh $DATETIME
 echo '[bdb batch] BDBバックアップ実行 終了'
 
-# 古いBDBバックアップ削除処理
-echo '[bdb batch] 古いBDBバックアップ削除 開始'
-./clean_bdb_backup.sh $DATETIME
-echo '[bdb batch] 古いBDBバックアップ削除 終了'
+# 古いBDBバックアップ削除処理 →(2026.12.1)バケット側の設定で対応するよう変更
+#echo '[bdb batch] 古いBDBバックアップ削除 開始'
+#./clean_bdb_backup.sh $DATETIME
+#echo '[bdb batch] 古いBDBバックアップ削除 終了'
 
 # 削除済みサービスのコンテンツ削除
 echo '[bdb batch] 削除済みサービスのコンテンツ削除 開始'
