@@ -522,7 +522,9 @@ public class IndexUtil {
 	 *   <li>単体インデックスの範囲</li>
 	 * </ol>
 	 * 同じ優先度の単体インデックスが複数ある場合は、条件の並びが先のものを選ぶ。
-	 * ソート条件がある場合は、ソート項目を含むインデックス(複合インデックスは最後の項目)に限る。
+	 * ソート条件がある場合は、ソート項目を含むインデックスに限る。
+	 * 複合インデックスは最後の項目のソートを優先し、なければ途中の項目(2番目以降)のソートでも使用する。
+	 * (途中の項目のソートは、前の項目がすべて完全一致であること。後ろの項目に値がないエントリーは結果に含まれない)
 	 * 作成中(building)のインデックスは選ばない。
 	 * DISTKEY対象フォルダでDISTKEYの指定がない場合、通常インデックスを併用する設定でなければ選ばない。
 	 * (複合インデックスはDISTKEYの指定が必要)
@@ -571,12 +573,19 @@ public class IndexUtil {
 
 		List<Condition> selected = null;
 		// 複合インデックス (DISTKEY対象フォルダはDISTKEYの指定が必要)
+		// 最後の項目まで条件がそろうものを優先し、なければ途中の項目のソートで使えるもの
 		if (!isDistkeyFolder || distkeyCondition != null) {
-			for (String compositeItem : getCompositeIndexItems(tmpParentUri, templateIndexMap,
-					unavailableIndexItems)) {
-				selected = selectCompositeConditions(compositeItem, restConditions,
-						sortCondition, metalist);
-				if (selected != null) {
+			List<String> compositeItems = getCompositeIndexItems(tmpParentUri,
+					templateIndexMap, unavailableIndexItems);
+			for (boolean allowMidSort : new boolean[]{false, true}) {
+				for (String compositeItem : compositeItems) {
+					selected = selectCompositeConditions(compositeItem, restConditions,
+							sortCondition, metalist, allowMidSort);
+					if (selected != null) {
+						break;
+					}
+				}
+				if (selected != null || sortCondition == null) {
 					break;
 				}
 			}
@@ -638,14 +647,33 @@ public class IndexUtil {
 	 * @param conditions DISTKEYを除いた検索条件
 	 * @param sortCondition ソート条件 (なければnull)
 	 * @param metalist Metalist
+	 * @param allowMidSort 途中の項目のソートを許可する場合true (2番目以降の項目。前の項目は完全一致)
 	 * @return 複合インデックスの項目順に並べた条件。条件がそろわない場合null。
 	 */
 	private static List<Condition> selectCompositeConditions(String compositeItem,
-			List<Condition> conditions, Condition sortCondition, List<Meta> metalist) {
+			List<Condition> conditions, Condition sortCondition, List<Meta> metalist,
+			boolean allowMidSort) {
 		String[] parts = getCompositeIndexParts(compositeItem);
+		// 対象の項目 : 通常は最後の項目、途中の項目のソートの場合はソート項目
+		int targetIdx = parts.length - 1;
+		if (allowMidSort) {
+			if (sortCondition == null) {
+				return null;
+			}
+			targetIdx = -1;
+			for (int i = 1; i < parts.length - 1; i++) {
+				if (parts[i].equals(sortCondition.getProp())) {
+					targetIdx = i;
+					break;
+				}
+			}
+			if (targetIdx < 0) {
+				return null;
+			}
+		}
 		List<Condition> selected = new ArrayList<>();
-		// 最後の項目より前は完全一致
-		for (int i = 0; i < parts.length - 1; i++) {
+		// 対象の項目より前は完全一致
+		for (int i = 0; i < targetIdx; i++) {
 			Condition found = null;
 			for (Condition condition : conditions) {
 				if (parts[i].equals(condition.getProp()) &&
@@ -661,8 +689,8 @@ public class IndexUtil {
 			}
 			selected.add(found);
 		}
-		// 最後の項目
-		String lastProp = parts[parts.length - 1];
+		// 対象の項目
+		String lastProp = parts[targetIdx];
 		Condition lastCondition = null;
 		if (sortCondition != null) {
 			// ソート条件がある場合は最後の項目のソートであること
@@ -783,11 +811,15 @@ public class IndexUtil {
 			String distkeyItem, String distkeyValue) {
 		List<String> compositeItems = getCompositeIndexItems(parentUri, templateIndexMap,
 				unavailableIndexItems);
-		for (String compositeItem : compositeItems) {
-			EditedCondition editedCondition = editCompositeCondition(parentUri,
-					compositeItem, conditions, metalist, distkeyItem, distkeyValue);
-			if (editedCondition != null) {
-				return editedCondition;
+		// 最後の項目まで条件がある複合インデックスを優先し、なければ途中の項目のソートで使用する
+		for (boolean allowMidSort : new boolean[]{false, true}) {
+			for (String compositeItem : compositeItems) {
+				EditedCondition editedCondition = editCompositeCondition(parentUri,
+						compositeItem, conditions, metalist, distkeyItem, distkeyValue,
+						allowMidSort);
+				if (editedCondition != null) {
+					return editedCondition;
+				}
 			}
 		}
 		return null;
@@ -795,42 +827,66 @@ public class IndexUtil {
 
 	/**
 	 * 指定された複合インデックスで検索条件を編集する.
+	 * <p>
+	 * 先頭から複合インデックスの項目順に条件が並んでいること。
+	 * <ul>
+	 *   <li>最後の項目 : 前の項目がすべて完全一致で、最後の項目に完全一致・前方一致(文字列)・範囲・ソートの条件がある。</li>
+	 *   <li>途中の項目のソート (allowMidSort=trueの場合) : 前の項目(1項目以上)がすべて完全一致で、
+	 *       途中の項目のソートが指定されている。同じ項目の完全一致・前方一致・範囲の追加条件も使用する。
+	 *       結果は途中の項目、後ろの項目の順に並ぶ。後ろの項目に値がないエントリーは複合インデックスがないため含まれない。</li>
+	 * </ul>
+	 * </p>
 	 * @param parentUri 親キー
 	 * @param compositeItem 複合インデックス項目名 (項目1+項目2[+項目3])
 	 * @param conditions DISTKEYを除いた検索条件
 	 * @param metalist Metalist
 	 * @param distkeyItem DISTKEY項目
 	 * @param distkeyValue DISTKEYの値
+	 * @param allowMidSort 途中の項目のソートを許可する場合true
 	 * @return 複合インデックスを使用する検索条件。条件が合わない場合null。
 	 */
 	private static EditedCondition editCompositeCondition(String parentUri,
 			String compositeItem, List<Condition> conditions, List<Meta> metalist,
-			String distkeyItem, String distkeyValue) {
+			String distkeyItem, String distkeyValue, boolean allowMidSort) {
 		String[] parts = getCompositeIndexParts(compositeItem);
 		int partSize = parts.length;
-		if (conditions == null || conditions.size() < partSize) {
+		if (conditions == null || conditions.isEmpty()) {
 			return null;
 		}
-		// 最後の項目より前は完全一致
-		StringBuilder prefixSb = new StringBuilder();
-		for (int j = 0; j < partSize - 1; j++) {
-			Condition condition = conditions.get(j);
-			if (!parts[j].equals(condition.getProp()) ||
-					!Condition.EQUAL.equals(condition.getEquations()) ||
-					StringUtils.isBlank(condition.getValue())) {
-				return null;
+		// 先頭から完全一致の項目 (最後の項目より前まで)
+		int targetIdx = 0;
+		while (targetIdx < partSize - 1 && targetIdx < conditions.size()) {
+			Condition condition = conditions.get(targetIdx);
+			if (parts[targetIdx].equals(condition.getProp()) &&
+					Condition.EQUAL.equals(condition.getEquations()) &&
+					!StringUtils.isBlank(condition.getValue())) {
+				targetIdx++;
+			} else {
+				break;
 			}
-			prefixSb.append(editIndexValue(parts[j], condition.getValue(), metalist));
-			prefixSb.append(COMPOSITE_VALUE_SEPARATOR);
 		}
-		String prefix = prefixSb.toString();
-		String lastProp = parts[partSize - 1];
-		Condition lastCondition = conditions.get(partSize - 1);
+		if (targetIdx >= conditions.size()) {
+			return null;
+		}
+		String lastProp = parts[targetIdx];
+		Condition lastCondition = conditions.get(targetIdx);
 		if (!lastProp.equals(lastCondition.getProp())) {
 			return null;
 		}
+		// 途中の項目 : ソート指定のみ (前の項目が1項目以上完全一致)
+		boolean isMidSort = targetIdx < partSize - 1;
+		if (isMidSort && (!allowMidSort || targetIdx == 0 ||
+				!Condition.ASC.equals(lastCondition.getEquations()))) {
+			return null;
+		}
+		StringBuilder prefixSb = new StringBuilder();
+		for (int j = 0; j < targetIdx; j++) {
+			prefixSb.append(editIndexValue(parts[j], conditions.get(j).getValue(), metalist));
+			prefixSb.append(COMPOSITE_VALUE_SEPARATOR);
+		}
+		String prefix = prefixSb.toString();
 		List<Condition> restConditions = new ArrayList<>(
-				conditions.subList(partSize, conditions.size()));
+				conditions.subList(targetIdx + 1, conditions.size()));
 		String lastOperation = lastCondition.getEquations();
 
 		// ソート指定の場合、同じ項目の追加条件があればその条件をインデックス条件とする。
@@ -858,12 +914,18 @@ public class IndexUtil {
 		Condition indexCondition = null;
 		Condition indexConditionRange = null;
 		if (Condition.ASC.equals(lastOperation)) {
-			// ソートのみ : 先頭項目の前方一致 (結果は最後の項目の昇順)
+			// ソートのみ : 前の項目の前方一致 (結果は対象項目の昇順)
 			indexCondition = new Condition(compositeItem, Condition.FORWARD_MATCH, prefix);
 
 		} else if (Condition.EQUAL.equals(lastOperation)) {
-			indexCondition = new Condition(compositeItem, Condition.EQUAL,
-					prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist));
+			String value = prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist);
+			if (isMidSort) {
+				// 途中の項目の完全一致 : 後ろに項目が続くため前方一致
+				indexCondition = new Condition(compositeItem, Condition.FORWARD_MATCH,
+						value + COMPOSITE_VALUE_SEPARATOR);
+			} else {
+				indexCondition = new Condition(compositeItem, Condition.EQUAL, value);
+			}
 
 		} else if (Condition.FORWARD_MATCH.equals(lastOperation)) {
 			// 前方一致は文字列項目のみ
@@ -875,30 +937,36 @@ public class IndexUtil {
 
 		} else if (Condition.GREATER_THAN.equals(lastOperation) ||
 				Condition.GREATER_THAN_OR_EQUAL.equals(lastOperation)) {
-			indexCondition = new Condition(compositeItem, lastOperation,
-					prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist));
+			indexCondition = createCompositeRangeCondition(compositeItem, lastOperation,
+					prefix, editIndexValue(lastProp, lastCondition.getValue(), metalist),
+					isMidSort);
 			Condition rangeCondition = removeRangeCondition(restConditions, lastProp,
 					Condition.LESS_THAN, Condition.LESS_THAN_OR_EQUAL);
 			if (rangeCondition != null) {
-				indexConditionRange = new Condition(compositeItem, rangeCondition.getEquations(),
-						prefix + editIndexValue(lastProp, rangeCondition.getValue(), metalist));
+				indexConditionRange = createCompositeRangeCondition(compositeItem,
+						rangeCondition.getEquations(), prefix,
+						editIndexValue(lastProp, rangeCondition.getValue(), metalist),
+						isMidSort);
 			} else {
-				// 上限なし : 先頭項目の範囲内に限定する
+				// 上限なし : 前の項目の範囲内に限定する
 				indexConditionRange = new Condition(compositeItem, Condition.LESS_THAN_OR_EQUAL,
 						getCompositePrefixEnd(prefix));
 			}
 
 		} else if (Condition.LESS_THAN.equals(lastOperation) ||
 				Condition.LESS_THAN_OR_EQUAL.equals(lastOperation)) {
-			indexCondition = new Condition(compositeItem, lastOperation,
-					prefix + editIndexValue(lastProp, lastCondition.getValue(), metalist));
+			indexCondition = createCompositeRangeCondition(compositeItem, lastOperation,
+					prefix, editIndexValue(lastProp, lastCondition.getValue(), metalist),
+					isMidSort);
 			Condition rangeCondition = removeRangeCondition(restConditions, lastProp,
 					Condition.GREATER_THAN, Condition.GREATER_THAN_OR_EQUAL);
 			if (rangeCondition != null) {
-				indexConditionRange = new Condition(compositeItem, rangeCondition.getEquations(),
-						prefix + editIndexValue(lastProp, rangeCondition.getValue(), metalist));
+				indexConditionRange = createCompositeRangeCondition(compositeItem,
+						rangeCondition.getEquations(), prefix,
+						editIndexValue(lastProp, rangeCondition.getValue(), metalist),
+						isMidSort);
 			} else {
-				// 下限なし : 先頭項目の範囲内に限定する
+				// 下限なし : 前の項目の範囲内に限定する
 				indexConditionRange = new Condition(compositeItem,
 						Condition.GREATER_THAN_OR_EQUAL, prefix);
 			}
@@ -926,6 +994,38 @@ public class IndexUtil {
 				indexConditionRange, compositeMeta,
 				restConditions.toArray(new Condition[0]), null,
 				distkeyItem, distkeyValue);
+	}
+
+	/**
+	 * 複合インデックスの範囲条件を生成する.
+	 * <p>
+	 * 途中の項目の範囲は、後ろに区切り文字と項目が続くため以下のように変換する。
+	 * <ul>
+	 *   <li>gt v → ge v\u0003 (v\u0002…を含まない)</li>
+	 *   <li>ge v → ge v</li>
+	 *   <li>lt v → lt v (v\u0002…は終了条件の前方一致で除外される)</li>
+	 *   <li>le v → le v\u0003 (v\u0002…を含む)</li>
+	 * </ul>
+	 * </p>
+	 * @param compositeItem 複合インデックス項目名
+	 * @param operation 演算子
+	 * @param prefix 前の項目の値 (区切り文字付き)
+	 * @param value 対象項目のインデックス値
+	 * @param isMidSort 途中の項目の場合true
+	 * @return 範囲条件
+	 */
+	private static Condition createCompositeRangeCondition(String compositeItem,
+			String operation, String prefix, String value, boolean isMidSort) {
+		if (isMidSort) {
+			if (Condition.GREATER_THAN.equals(operation)) {
+				return new Condition(compositeItem, Condition.GREATER_THAN_OR_EQUAL,
+						prefix + value + COMPOSITE_VALUE_SEPARATOR_END);
+			} else if (Condition.LESS_THAN_OR_EQUAL.equals(operation)) {
+				return new Condition(compositeItem, Condition.LESS_THAN_OR_EQUAL,
+						prefix + value + COMPOSITE_VALUE_SEPARATOR_END);
+			}
+		}
+		return new Condition(compositeItem, operation, prefix + value);
 	}
 
 	/**
