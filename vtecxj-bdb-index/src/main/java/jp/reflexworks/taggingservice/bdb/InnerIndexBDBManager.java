@@ -136,8 +136,11 @@ public class InnerIndexBDBManager {
 					putIndexes.put(id, indexes);
 				}
 				if (!(isDelete && isPartial) &&
-						StringUtils.isBlank(text) && !hasDistkey) {
+						StringUtils.isBlank(text) &&
+						(!hasDistkey || !StringUtils.isBlank(item))) {
 					// 登録更新で、項目に値なし
+					// (DISTKEYのみのインデックスは項目名なしのため登録する。
+					//  DISTKEYありでも項目名がある場合は、DISTKEYなしと同様に登録しない)
 					continue;
 				}
 
