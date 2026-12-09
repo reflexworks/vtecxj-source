@@ -24,6 +24,7 @@ import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.reflexworks.taggingservice.util.TaggingIndexUtil;
 
 /**
  * インデックス管理クラス.
@@ -111,10 +112,8 @@ public class InnerIndexManager extends IndexCommonManager {
 				serviceName, requestInfo);
 		List<Category> distkeys = BDBClientIndexUtil.getDistkeysByUri(idUri, entry,
 				serviceName, requestInfo);
-		for (InnerIndex innerIndex : indexes) {
-			indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete,
-					entry.updated));
-		}
+		addInnerIndexInfos(indexInfos, indexes, distkeys, idUri, isDelete, entry.updated,
+				serviceName);
 		// DISTKEYの指定があれば、DISTKEYのみのインデックスも作成する。
 		if (distkeys != null && !distkeys.isEmpty()) {
 			InnerIndex emptyInnerIndex = new InnerIndex(idUri, id);
@@ -128,10 +127,8 @@ public class InnerIndexManager extends IndexCommonManager {
 						serviceName, requestInfo);
 				distkeys = BDBClientIndexUtil.getDistkeysByUri(alias, entry,
 						serviceName, requestInfo);
-				for (InnerIndex innerIndex : indexes) {
-					indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete,
-							entry.updated));
-				}
+				addInnerIndexInfos(indexInfos, indexes, distkeys, alias, isDelete,
+						entry.updated, serviceName);
 				// DISTKEYの指定があれば、DISTKEYのみのインデックスも作成する。
 				if (distkeys != null && !distkeys.isEmpty()) {
 					InnerIndex emptyInnerIndex = new InnerIndex(alias, id);
@@ -145,6 +142,52 @@ public class InnerIndexManager extends IndexCommonManager {
 			return null;
 		}
 		return indexInfos;
+	}
+
+	/**
+	 * インデックス情報をEntry形式にしてリストに追加する.
+	 * <ul>
+	 *   <li>複合インデックス(項目1+項目2[+項目3])は、DISTKEY対象フォルダではDISTKEYの区画内に、
+	 *       DISTKEYのないフォルダでは通常のインデックスと同じく親キーの下に作成する。
+	 *       (DISTKEY対象フォルダで通常インデックスを併用する設定でも、DISTKEYなしの複合インデックスは作成しない)</li>
+	 *   <li>DISTKEY対象フォルダで通常インデックスを併用する設定(opt-in)の場合、
+	 *       DISTKEYなしの通常インデックスも作成する。</li>
+	 * </ul>
+	 * @param indexInfos 追加先リスト
+	 * @param indexes インデックス情報
+	 * @param distkeys DISTKEYリスト
+	 * @param uri キー (ID URIまたはエイリアス)
+	 * @param isDelete 削除の場合true
+	 * @param updated 元Entryの更新日時
+	 * @param serviceName サービス名
+	 */
+	private void addInnerIndexInfos(List<EntryBase> indexInfos, List<InnerIndex> indexes,
+			List<Category> distkeys, String uri, boolean isDelete, String updated,
+			String serviceName) {
+		if (indexes == null || indexes.isEmpty()) {
+			return;
+		}
+		boolean hasDistkey = distkeys != null && !distkeys.isEmpty();
+		boolean plainIndexWithDistkey = false;
+		if (hasDistkey) {
+			String parentUri = TaggingEntryUtil.removeLastSlash(
+					TaggingEntryUtil.getParentUri(uri));
+			plainIndexWithDistkey = TaggingIndexUtil.isPlainIndexWithDistkey(parentUri,
+					serviceName);
+		}
+		for (InnerIndex innerIndex : indexes) {
+			if (IndexUtil.isCompositeIndexItem(innerIndex.getName())) {
+				// 複合インデックス: DISTKEY対象フォルダはDISTKEYの区画内、DISTKEYのないフォルダは親キーの下
+				// (DISTKEY対象フォルダのEntryは、DISTKEYの値がなくても空の値でDISTKEYが設定される)
+				indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete, updated));
+				continue;
+			}
+			indexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete, updated));
+			if (plainIndexWithDistkey) {
+				// DISTKEYなしの通常インデックス
+				indexInfos.add(createInnerIndexInfo(innerIndex, null, isDelete, updated));
+			}
+		}
 	}
 
 	/**
@@ -235,10 +278,8 @@ public class InnerIndexManager extends IndexCommonManager {
 				}
 				if (indexes != null) {
 					// インデックス、またはDISTKEY+インデックス
-					for (InnerIndex innerIndex : indexes) {
-						tmpIndexInfos.add(createInnerIndexInfo(innerIndex, distkeys, isDelete,
-								entry.updated));
-					}
+					addInnerIndexInfos(tmpIndexInfos, indexes, distkeys, uri, isDelete,
+							entry.updated, serviceName);
 				} else {
 					// DISTKEYのみのインデックス
 					InnerIndex emptyInnerIndex = new InnerIndex(uri, entry.id);

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -25,6 +26,7 @@ import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.requester.BDBClientServerConst.BDBIndexType;
 import jp.reflexworks.taggingservice.sys.SystemContext;
+import jp.reflexworks.taggingservice.util.IndexStatusUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 import jp.reflexworks.taggingservice.util.TaggingIndexUtil;
@@ -257,6 +259,29 @@ public class UpdateIndexManager {
 							"[putIndex] delete orphan indexes. parentUri=" + parentUri +
 							", count=" + cnt);
 				}
+			}
+
+			// インデックス状態管理: 再作成したインデックス項目を作成中(building)から使用可能(ready)にする。
+			// (ここまでに例外が発生した場合は building のまま。再度 _updateindex を実行すると再作成される。)
+			for (Map.Entry<String, List<EntryBase>> mapEntry : indexEntryMap.entrySet()) {
+				String parentUri = mapEntry.getKey();
+				Set<String> readyItems = new LinkedHashSet<>();
+				for (EntryBase indexEntry : mapEntry.getValue()) {
+					if (isAllSet.contains(indexEntry)) {
+						List<String> allItems = TaggingIndexUtil.getIndexItemNames(parentUri,
+								templateIndexMap);
+						if (allItems != null) {
+							readyItems.addAll(allItems);
+						}
+					} else {
+						List<String> items = itemsMap.get(indexEntry);
+						if (items != null) {
+							readyItems.addAll(items);
+						}
+					}
+				}
+				IndexStatusUtil.markReady(parentUri, readyItems, auth, requestInfo,
+						connectionInfo);
 			}
 		}
 	}

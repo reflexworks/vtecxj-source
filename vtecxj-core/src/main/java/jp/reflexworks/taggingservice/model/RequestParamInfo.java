@@ -7,7 +7,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -21,7 +21,9 @@ import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.IllegalParameterException;
 import jp.reflexworks.taggingservice.util.Constants;
+import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.reflexworks.taggingservice.util.TaggingIndexUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
@@ -462,7 +464,7 @@ public class RequestParamInfo implements RequestParam {
 			// ・昇順ソートである
 			// ・インデックス指定されている
 			// ・全文検索指定がない
-			// ・ソートの指定前にインデックス項目の検索条件がない
+			// ・ソート項目を含むインデックスを選べる (インデックス条件の自動選択)
 
 			// URL前方一致検索ではなく、OR検索ではなく、昇順ソートであるか判定
 			if (!isUrlForwardMatch && conditions.size() == 1 &&
@@ -480,53 +482,26 @@ public class RequestParamInfo implements RequestParam {
 					// インデックス指定されているか判定
 					Map<String, Pattern> templateIndexMap =
 							TaggingEnvUtil.getTemplateIndexMap(serviceName);
-					Pattern pattern = templateIndexMap.get(tmpSortCondition.getProp());
-					if (pattern != null) {
-						Matcher matcher = pattern.matcher(uri);
-						if (matcher.matches()) {
-							// ソートの指定前にインデックス項目の検索条件がないか判定
-							//for (Condition tmpCondition : conditionList) {
-							int size = conditionList0.size();
-							for (int i = 0; i < size; i++) {
-								Condition tmpCondition = conditionList0.get(i);
-								if (tmpSortCondition.equals(tmpCondition)) {
-									indexSortIdx = i;
-									break;
-								} else {
-									// ソート指定前の条件指定
-									// インデックス項目かどうかチェック
-									String equation = tmpCondition.getEquations();
-									if (equation.equals(Condition.EQUAL) ||
-											equation.equals(Condition.GREATER_THAN) ||
-											equation.equals(Condition.GREATER_THAN_OR_EQUAL) ||
-											equation.equals(Condition.LESS_THAN) ||
-											equation.equals(Condition.LESS_THAN_OR_EQUAL) ||
-											equation.equals(Condition.FORWARD_MATCH)) {
-										Pattern tmpPattern = templateIndexMap.get(tmpCondition.getProp());
-										if (tmpPattern != null) {
-											Matcher tmpMatcher = tmpPattern.matcher(uri);
-											if (tmpMatcher.matches()) {
-												// インデックス項目
-												// ソート条件よりインデックス条件が先に指定されているため、
-												// インデックスソートではない。
-												break;
-											}
-										}
-									}
-								}
-							}
-						}
+					// 作成中(building)のインデックス
+					Set<String> buildingIndexItems =
+							TaggingIndexUtil.getBuildingIndexItems(serviceName);
+					// インデックス条件の自動選択 : ソート項目を含むインデックスが選べればインデックスソート
+					// (条件の並べ替えは IndexUtil.editCondition で行うため、ここでは移動しない)
+					IndexUtil.IndexSelection selection = IndexUtil.selectIndexConditions(
+							uri, conditionList0,
+							TaggingEnvUtil.getResourceMapper(serviceName).getMetalist(),
+							templateIndexMap, TaggingEnvUtil.getTemplateDistkeyMap(serviceName),
+							buildingIndexItems,
+							TaggingIndexUtil.isPlainIndexWithDistkey(uri, serviceName));
+					if (selection.isSortByIndex()) {
+						indexSortIdx = conditionList0.indexOf(tmpSortCondition);
 					}
 				}
 			}
 
 			if (indexSortIdx > -1) {
 				// インデックスソート
-				// ソート条件を先頭に移動させる
-				if (indexSortIdx > 0) {
-					conditionList0.remove(indexSortIdx);
-					conditionList0.add(0, tmpSortCondition);
-				}
+				// (使用するインデックスの条件が先頭になるよう IndexUtil.editCondition で並べ替える)
 			} else {
 				// インメモリソート
 				this.memorySortCondition = tmpSortCondition;

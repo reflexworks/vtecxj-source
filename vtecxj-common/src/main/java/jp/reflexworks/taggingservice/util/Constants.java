@@ -114,6 +114,12 @@ public interface Constants extends AtomConst {
 	public static final String URI_TEMPLATE_VAL = "template";
 	/** URI : settings - feed template */
 	public static final String URI_SETTINGS_TEMPLATE = URI_SETTINGS + "/" + URI_TEMPLATE_VAL;
+	/** URI : settings - index status (インデックス状態管理 building/ready) */
+	public static final String URI_SETTINGS_INDEXSTATUS = URI_SETTINGS + "/indexstatus";
+	/** インデックス状態 : 作成中 */
+	public static final String INDEXSTATUS_BUILDING = "building";
+	/** インデックス状態 : 使用可能 */
+	public static final String INDEXSTATUS_READY = "ready";
 	/** URI : group */
 	public static final String URI_GROUP = "/_group";
 	/** URI : system group prefix */

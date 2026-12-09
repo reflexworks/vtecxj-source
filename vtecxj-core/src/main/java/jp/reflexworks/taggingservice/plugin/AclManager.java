@@ -68,6 +68,39 @@ public interface AclManager extends ReflexPlugin {
 	throws IOException;
 
 	/**
+	 * 自分自身の権限チェック (項目値によるACL ${項目名} を考慮).
+	 * <p>
+	 * Entry自身にACLがなく、最も近い上位階層のACLに項目値によるACLが含まれる場合、
+	 * そのACLをEntryの値で判定する。
+	 * </p>
+	 * @param entry Entry
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 権限あり:true, 権限なし:false
+	 */
+	public boolean hasAuthoritySelf(EntryBase entry, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException;
+
+	/**
+	 * 項目値によるACL(${項目名})の登録・更新チェック.
+	 * 登録・更新後の値で認可チェックを行う。
+	 * @param entry 登録・更新するEntry
+	 * @param currentEntry 現在のEntry (登録の場合null)
+	 * @param uri キー (自動採番登録の場合、selfidはダミー)
+	 * @param action C or U
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @throws PermissionException 認可エラー
+	 */
+	public void checkItemValueAcl(EntryBase entry, EntryBase currentEntry, String uri,
+			String action,
+			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException;
+
+	/**
 	 * contributorリストの中に、指定されたACL対象と権限(CRUD等のいずれか)の設定があるかどうかチェック.
 	 * @param contributors contributorリスト
 	 * @param aclUser ACL対象

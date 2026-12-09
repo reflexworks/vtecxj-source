@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -23,6 +24,7 @@ import jp.reflexworks.taggingservice.model.InnerIndex;
 import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.reflexworks.taggingservice.util.TaggingIndexUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
@@ -34,6 +36,8 @@ public class BDBClientIndexUtil {
 	public static final String ITEM_OR = "|";
 	/** 項目OR指定の区切り文字 (正規表現用) */
 	public static final String ITEM_OR_RG = "\\" + ITEM_OR;
+	/** 複合インデックスの型 (構成項目の値を連結した文字列) */
+	private static final String META_TYPE_STRING = "String";
 
 	/** インデックス定義なしエラー接頭辞 */
 	public static final String MSG_NOT_DEFINED_PREFIX = "The item name is not defined. ";
@@ -80,6 +84,15 @@ public class BDBClientIndexUtil {
 				for (Map.Entry<String, Pattern> mapEntry : templateIndexMap.entrySet()) {
 					String name = mapEntry.getKey();
 					Pattern pattern = mapEntry.getValue();
+					// 複合インデックス
+					if (IndexUtil.isCompositeIndexItem(name)) {
+						String compositeValue = getCompositeIndexValue(sourceEntry, name);
+						if (compositeValue != null) {
+							matchInnerIndex(innerIndexes, pattern, name, META_TYPE_STRING,
+									compositeValue, id, uri);
+						}
+						continue;
+					}
 					String type = getType(metalist, name);
 					Object obj = sourceEntry.getValue(name);
 					// 値が設定されている場合のみIndexチェック・生成
@@ -230,6 +243,19 @@ public class BDBClientIndexUtil {
 				for (Map.Entry<String, Pattern> mapEntry : templateIndexMap.entrySet()) {
 					// 全文検索項目OR指定
 					String name = mapEntry.getKey();
+					// 複合インデックス (項目1+項目2[+項目3])
+					if (IndexUtil.isCompositeIndexItem(name)) {
+						try {
+							String compositeValue = getCompositeIndexValue(sourceEntry, name);
+							if (compositeValue != null) {
+								matchInnerIndex(innerIndexes, mapEntry.getValue(), name,
+										META_TYPE_STRING, compositeValue, id, uri);
+							}
+						} catch (ClassCastException e) {
+							logger.warn(LogUtil.getRequestInfoStr(requestInfo) + "ClassCastException", e);
+						}
+						continue;
+					}
 					String[] tmpNames = null;
 					if (name.indexOf(ITEM_OR) > 0) {
 						tmpNames = name.split(ITEM_OR_RG);
@@ -250,6 +276,36 @@ public class BDBClientIndexUtil {
 			}
 		}
 		return innerIndexes;
+	}
+
+	/**
+	 * 複合インデックスの値を取得.
+	 * <p>
+	 * 構成項目の値をそれぞれインデックス用文字列に変換し、区切り文字で連結する。
+	 * いずれかの項目に値がない場合、または値が複数(配列)の場合はnullを返す(インデックスを作成しない)。
+	 * </p>
+	 * @param sourceEntry Entry
+	 * @param name 複合インデックス項目名 (項目1+項目2[+項目3])
+	 * @return 複合インデックスの値
+	 */
+	public static String getCompositeIndexValue(EntryBase sourceEntry, String name) {
+		String[] parts = IndexUtil.getCompositeIndexParts(name);
+		Object[] values = new Object[parts.length];
+		for (int i = 0; i < parts.length; i++) {
+			Object obj = sourceEntry.getValue(parts[i]);
+			if (obj instanceof Collection) {
+				Collection<?> collection = (Collection<?>)obj;
+				if (collection.size() != 1) {
+					return null;
+				}
+				obj = collection.iterator().next();
+			}
+			if (obj == null || (obj instanceof String && ((String)obj).isEmpty())) {
+				return null;
+			}
+			values[i] = obj;
+		}
+		return IndexUtil.createCompositeIndexValue(values);
 	}
 
 	/**
@@ -349,8 +405,14 @@ public class BDBClientIndexUtil {
 				TaggingEnvUtil.getTemplateFullTextIndexMap(serviceName);
 		Map<String, Pattern> templateDistkeyMap =
 				TaggingEnvUtil.getTemplateDistkeyMap(serviceName);
+		// 作成中(building)のインデックス
+		Set<String> buildingIndexItems = TaggingIndexUtil.getBuildingIndexItems(serviceName);
+		// DISTKEY対象フォルダで通常インデックスを併用するかどうか
+		boolean plainIndexWithDistkey = !isUriForwardMatch &&
+				TaggingIndexUtil.isPlainIndexWithDistkey(parentUri, serviceName);
 		return IndexUtil.editCondition(parentUri, isUriForwardMatch, conditions, metalist,
-				templateIndexMap, templateFullTextIndexMap, templateDistkeyMap);
+				templateIndexMap, templateFullTextIndexMap, templateDistkeyMap,
+				buildingIndexItems, plainIndexWithDistkey);
 	}
 
 	/**

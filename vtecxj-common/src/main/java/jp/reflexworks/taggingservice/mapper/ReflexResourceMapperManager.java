@@ -3,8 +3,11 @@ package jp.reflexworks.taggingservice.mapper;
 import java.io.IOException;
 import java.text.ParseException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.regex.Pattern;
@@ -14,6 +17,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import jp.reflexworks.atom.api.AtomConst;
+import jp.reflexworks.atom.entry.Category;
 import jp.reflexworks.atom.entry.EntryBase;
 import jp.reflexworks.atom.mapper.FeedTemplateMapper;
 import jp.reflexworks.atom.mapper.FeedTemplateMapper.Meta;
@@ -55,6 +59,10 @@ public abstract class ReflexResourceMapperManager implements ResourceMapperManag
 	private static final String STATIC_NAME_MAPPER_TEMPLATEUPDATEDSMAP ="_mapper_templateupdatedsmap";
 	/** メモリ上のstaticオブジェクト格納キー : テンプレートDISTKEY保持Map */
 	private static final String STATIC_NAME_MAPPER_TEMPLATEDISTKEYSMAP ="_mapper_templatedistkeysmap";
+	/** メモリ上のstaticオブジェクト格納キー : 作成中(building)インデックス保持Map */
+	private static final String STATIC_NAME_MAPPER_INDEXBUILDINGSMAP ="_mapper_indexbuildingsmap";
+	/** メモリ上のstaticオブジェクト格納キー : インデックス状態Entryの版(id+updated)保持Map */
+	private static final String STATIC_NAME_MAPPER_INDEXSTATUSVERSIONSMAP ="_mapper_indexstatusversionsmap";
 
 	/** ロガー. */
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -131,6 +139,23 @@ public abstract class ReflexResourceMapperManager implements ResourceMapperManag
 			ReflexStatic.setStatic(STATIC_NAME_MAPPER_TEMPLATEDISTKEYSMAP, templateDistkeys);
 		} catch (StaticDuplicatedException e) {
 			logger.warn("[init] StaticDuplicatedException: " + STATIC_NAME_MAPPER_TEMPLATEDISTKEYSMAP, e);
+		}
+
+		// 作成中(building)インデックス保持Map
+		ConcurrentMap<String, Set<String>> indexBuildings =
+						new ConcurrentHashMap<String, Set<String>>();
+		try {
+			ReflexStatic.setStatic(STATIC_NAME_MAPPER_INDEXBUILDINGSMAP, indexBuildings);
+		} catch (StaticDuplicatedException e) {
+			logger.warn("[init] StaticDuplicatedException: " + STATIC_NAME_MAPPER_INDEXBUILDINGSMAP, e);
+		}
+		// インデックス状態Entryの版保持Map
+		ConcurrentMap<String, String> indexStatusVersions =
+						new ConcurrentHashMap<String, String>();
+		try {
+			ReflexStatic.setStatic(STATIC_NAME_MAPPER_INDEXSTATUSVERSIONSMAP, indexStatusVersions);
+		} catch (StaticDuplicatedException e) {
+			logger.warn("[init] StaticDuplicatedException: " + STATIC_NAME_MAPPER_INDEXSTATUSVERSIONSMAP, e);
 		}
 
 		String systemService = env.getSystemService();
@@ -565,6 +590,86 @@ public abstract class ReflexResourceMapperManager implements ResourceMapperManag
 	}
 
 	/**
+	 * 作成中(building)インデックス保持Mapを取得.
+	 * @return 作成中インデックス保持Map (キー:サービス名、値:{親キー}#{項目名}のセット)
+	 */
+	private ConcurrentMap<String, Set<String>> getIndexBuildings() {
+		return (ConcurrentMap<String, Set<String>>)ReflexStatic.getStatic(
+				STATIC_NAME_MAPPER_INDEXBUILDINGSMAP);
+	}
+
+	/**
+	 * インデックス状態Entryの版保持Mapを取得.
+	 * @return インデックス状態Entryの版保持Map (キー:サービス名、値:id+updated)
+	 */
+	private ConcurrentMap<String, String> getIndexStatusVersions() {
+		return (ConcurrentMap<String, String>)ReflexStatic.getStatic(
+				STATIC_NAME_MAPPER_INDEXSTATUSVERSIONSMAP);
+	}
+
+	/**
+	 * 作成中(building)のため検索に使用できないインデックスを取得.
+	 * @param serviceName サービス名
+	 * @return 作成中インデックス ({親キー}#{項目名}) のセット。ない場合は空のセット。
+	 */
+	public Set<String> getBuildingIndexItems(String serviceName) {
+		Map<String, Set<String>> indexBuildings = getIndexBuildings();
+		if (serviceName == null || indexBuildings == null) {
+			return Collections.emptySet();
+		}
+		Set<String> items = indexBuildings.get(serviceName);
+		if (items == null) {
+			return Collections.emptySet();
+		}
+		return items;
+	}
+
+	/**
+	 * インデックス状態Entry (/_settings/indexstatus) を読み、作成中インデックスを設定する.
+	 * <p>
+	 * category の scheme に {親キー}#{項目名}、label に状態(building/ready)を保持する。
+	 * </p>
+	 * @param systemContext システム権限のReflexContext
+	 * @return 内部情報を更新した場合true
+	 */
+	private boolean putIndexStatus(BaseReflexContext systemContext)
+	throws IOException, TaggingException {
+		String serviceName = systemContext.getServiceName();
+		ConcurrentMap<String, Set<String>> indexBuildings = getIndexBuildings();
+		ConcurrentMap<String, String> indexStatusVersions = getIndexStatusVersions();
+		if (indexBuildings == null || indexStatusVersions == null) {
+			return false;
+		}
+		EntryBase statusEntry = systemContext.getEntry(Constants.URI_SETTINGS_INDEXSTATUS,
+				true);	// useCache=true
+		String newVersion = "";
+		if (statusEntry != null) {
+			newVersion = StringUtils.null2blank(statusEntry.id) + "|" +
+					StringUtils.null2blank(statusEntry.updated);
+		}
+		String currentVersion = indexStatusVersions.get(serviceName);
+		if (newVersion.equals(currentVersion)) {
+			return false;
+		}
+		Set<String> buildingItems = new HashSet<>();
+		if (statusEntry != null && statusEntry.category != null) {
+			for (Category category : statusEntry.category) {
+				if (!StringUtils.isBlank(category._$scheme) &&
+						Constants.INDEXSTATUS_BUILDING.equals(category._$label)) {
+					buildingItems.add(category._$scheme);
+				}
+			}
+		}
+		indexBuildings.put(serviceName, Collections.unmodifiableSet(buildingItems));
+		indexStatusVersions.put(serviceName, newVersion);
+		if (logger.isDebugEnabled()) {
+			logger.debug(LogUtil.getRequestInfoStr(systemContext.getRequestInfo()) +
+					"[putIndexStatus] service=" + serviceName + ", building=" + buildingItems);
+		}
+		return true;
+	}
+
+	/**
 	 * サービスごとの設定処理.
 	 * 引数が BaseReflexContext のメソッドが呼ばれるため、このメソッドは使用しない。
 	 */
@@ -642,6 +747,10 @@ public abstract class ReflexResourceMapperManager implements ResourceMapperManag
 				}
 			}
 		}
+		// インデックス状態 (building/ready)
+		if (putIndexStatus(systemContext)) {
+			ret = true;
+		}
 		return ret;
 	}
 
@@ -667,6 +776,14 @@ public abstract class ReflexResourceMapperManager implements ResourceMapperManag
 		Map<String, String> updateds = getUpdateds();
 		if (updateds != null && updateds.containsKey(serviceName)) {
 			updateds.remove(serviceName);
+		}
+		Map<String, Set<String>> indexBuildings = getIndexBuildings();
+		if (indexBuildings != null) {
+			indexBuildings.remove(serviceName);
+		}
+		Map<String, String> indexStatusVersions = getIndexStatusVersions();
+		if (indexStatusVersions != null) {
+			indexStatusVersions.remove(serviceName);
 		}
 		Map<String, Pattern> templateIndexMap =
 				new ConcurrentHashMap<String, Pattern>();
@@ -728,6 +845,7 @@ public abstract class ReflexResourceMapperManager implements ResourceMapperManag
 	public List<String> getSettingEntryUris() {
 		List<String> uris = new ArrayList<>();
 		uris.add(Constants.URI_SETTINGS_TEMPLATE);
+		uris.add(Constants.URI_SETTINGS_INDEXSTATUS);
 		return uris;
 	}
 

@@ -3,6 +3,7 @@ package jp.reflexworks.taggingservice.util;
 import java.io.EOFException;
 import java.io.IOException;
 import java.util.ConcurrentModificationException;
+import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import java.util.zip.DataFormatException;
 
@@ -49,6 +50,14 @@ public class ReflexExceptionUtil implements ReflexServletConst {
 	public static final String ERROR_ENTRY = " Key : ";
 	/** 致命的なエラー */
 	public static final String ERROR = LogLevel.ERROR.name();
+
+	/**
+	 * Jettyのサーブレット実装パッケージ.
+	 * Jetty 9/10 : org.eclipse.jetty.servlet.
+	 * Jetty 12   : org.eclipse.jetty.ee10.servlet. (Servlet 6.0) / org.eclipse.jetty.ee11.servlet. (Servlet 6.1)
+	 */
+	private static final Pattern JETTY_SERVLET_PACKAGE =
+			Pattern.compile("^org\\.eclipse\\.jetty\\.(ee\\d+\\.)?servlet\\..*");
 
 	/** ロガー. */
 	private static Logger logger = LoggerFactory.getLogger(ReflexExceptionUtil.class);
@@ -265,6 +274,9 @@ public class ReflexExceptionUtil implements ReflexServletConst {
 		} else if (e instanceof IOException) {
 
 			message = e.getMessage();
+			// TODO "HttpConnection$SendCallback" と "HttpChannel$SendCallback" は Jetty 9/10 のクラス名による判定。
+			//      Jetty 12 では内部構成が変わっており一致しない可能性があるが、念のため残している。
+			//      Jetty 12 でのクライアント切断時のメッセージを確認後、見直すこと。
 			if (message != null &&
 					(message.startsWith("Close org.eclipse.jetty.server.HttpConnection$SendCallback") ||
 					(message.startsWith("Close SendCallback") && message.indexOf("org.eclipse.jetty.server.HttpChannel$SendCallback") > -1) ||
@@ -286,14 +298,15 @@ public class ReflexExceptionUtil implements ReflexServletConst {
 			}
 
 		} else if (e instanceof NullPointerException) {
-			// エラースタックトレースの先頭パッケージが"org.eclipse.jetty.servlet."の場合、Podの再起動など、致命的でないエラー。
+			// エラースタックトレースの先頭パッケージがJettyのサーブレット実装の場合、Podの再起動など、致命的でないエラー。
+			// Jetty 12 ではパッケージにEE環境名が入る (org.eclipse.jetty.ee10.servlet. / org.eclipse.jetty.ee11.servlet.)
 			StackTraceElement[] stackTraceElements = e.getStackTrace();
 			boolean isSevere = true;
 			if (stackTraceElements != null && stackTraceElements.length > 0) {
 				String stackTraceClsName = stackTraceElements[0].getClassName();
-				if (stackTraceClsName.startsWith("org.eclipse.jetty.servlet.")) {
+				if (JETTY_SERVLET_PACKAGE.matcher(stackTraceClsName).matches()) {
 					isSevere = false;
-					logger.warn("[judgeException] NullPointerException: " + message, e);
+					logger.warn("[judgeException] NullPointerException: " + e.getMessage(), e);
 					// ステータスはとりあえず400
 					statusCode = HttpStatus.SC_BAD_REQUEST;
 					message = "NullPointerException by " + stackTraceClsName;
