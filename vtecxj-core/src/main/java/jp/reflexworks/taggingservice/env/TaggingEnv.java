@@ -43,6 +43,7 @@ import jp.reflexworks.taggingservice.plugin.MessageManager;
 import jp.reflexworks.taggingservice.plugin.MonitorManager;
 import jp.reflexworks.taggingservice.plugin.NamespaceManager;
 import jp.reflexworks.taggingservice.plugin.OAuthManager;
+import jp.reflexworks.taggingservice.plugin.PasskeyManager;
 import jp.reflexworks.taggingservice.plugin.PaymentManager;
 import jp.reflexworks.taggingservice.plugin.PdfManager;
 import jp.reflexworks.taggingservice.plugin.PluginUtil;
@@ -138,6 +139,8 @@ public class TaggingEnv implements ReflexEnv {
 	private Class<? extends RDBManager> rdbManagerClass;
 	/** OAuth manager */
 	private Class<? extends OAuthManager> oauthManagerClass;
+	/** Passkey管理プラグインクラス */
+	private Class<? extends PasskeyManager> passkeyManagerClass;
 	/** Secret manager */
 	private Class<? extends SecretManager> secretManagerClass;
 	/** Payment manager */
@@ -498,6 +501,10 @@ public class TaggingEnv implements ReflexEnv {
 		// OAuth管理プラグイン
 		oauthManagerClass = (Class<? extends OAuthManager>)initPluginProc(
 				TaggingEnvConst.PLUGIN_OAUTHMANAGER, null, false);
+
+		// Passkey管理プラグイン
+		passkeyManagerClass = (Class<? extends PasskeyManager>)initPluginProc(
+				TaggingEnvConst.PLUGIN_PASSKEYMANAGER, null, false);
 
 		// 決済管理プラグイン
 		paymentManagerClass = (Class<? extends PaymentManager>)initPluginProc(
@@ -1604,6 +1611,21 @@ public class TaggingEnv implements ReflexEnv {
 		}
 		try {
 			return (OAuthManager)PluginUtil.newInstance(oauthManagerClass);
+		} catch (PluginException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/**
+	 * Passkey管理プラグインを取得.
+	 * @return passkey manager。設定がない場合null
+	 */
+	public PasskeyManager getPasskeyManager() {
+		if (passkeyManagerClass == null) {
+			return null;
+		}
+		try {
+			return (PasskeyManager)PluginUtil.newInstance(passkeyManagerClass);
 		} catch (PluginException e) {
 			throw new IllegalStateException(e);
 		}

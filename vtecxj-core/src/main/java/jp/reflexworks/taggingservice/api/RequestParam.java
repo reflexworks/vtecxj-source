@@ -49,6 +49,20 @@ public interface RequestParam extends RequestType {
 	public static final String PARAM_GETTOTP = "_gettotp";
 	/** URLパラメータ : 信頼される端末に指定する値(TDID)の更新 */
 	public static final String PARAM_CHANGETDID = "_changetdid";
+	/** URLパラメータ : メールアドレス登録更新のための確認コードメール送信 */
+	public static final String PARAM_CHANGEEMAIL = "_changeemail";
+	/** URLパラメータ : メールアドレス登録更新 */
+	public static final String PARAM_CHANGEEMAIL_VERIFY = "_changeemail_verify";
+	/** URLパラメータ : Passkey登録の確認コードメール送信 */
+	public static final String PARAM_PASSKEYVERIFYCODE = "_passkeyverifycode";
+	/** URLパラメータ : Passkey登録オプション取得 */
+	public static final String PARAM_PASSKEYREGISTEROPTIONS = "_passkeyregisteroptions";
+	/** URLパラメータ : Passkey登録 */
+	public static final String PARAM_CREATEPASSKEY = "_createpasskey";
+	/** URLパラメータ : Passkey一覧取得 */
+	public static final String PARAM_GETPASSKEYS = "_getpasskeys";
+	/** URLパラメータ : Passkey削除 */
+	public static final String PARAM_DELETEPASSKEY = "_deletepasskey";
 	/** URLパラメータ : アプリリダイレクト */
 	public static final String PARAM_REDIRECT_APP = "_redirect_app";
 	/** URLパラメータ : パスワード変更一時トークン */

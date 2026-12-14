@@ -32,6 +32,7 @@ import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.plugin.AuthenticationManager;
 import jp.reflexworks.taggingservice.plugin.LoginLogoutManager;
 import jp.reflexworks.taggingservice.plugin.MessageManager;
+import jp.reflexworks.taggingservice.plugin.PasskeyManager;
 import jp.reflexworks.taggingservice.plugin.ReflexSecurityManager;
 import jp.reflexworks.taggingservice.plugin.ServiceManager;
 import jp.reflexworks.taggingservice.plugin.UserManager;
@@ -211,7 +212,8 @@ public class LoginLogoutManagerDefault implements LoginLogoutManager {
 		}
 		if (!Constants.AUTH_TYPE_WSSE.equals(authType) &&
 				!Constants.AUTH_TYPE_RXID.equals(authType) &&
-				!authType.startsWith(Constants.AUTH_TYPE_OAUTH)) {
+				!authType.startsWith(Constants.AUTH_TYPE_OAUTH) &&
+				!PasskeyManager.AUTH_TYPE_PASSKEY.equals(authType)) {
 			return;
 		}
 

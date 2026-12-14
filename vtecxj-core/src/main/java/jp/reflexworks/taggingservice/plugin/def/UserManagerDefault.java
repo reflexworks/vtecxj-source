@@ -45,6 +45,7 @@ import jp.reflexworks.taggingservice.plugin.AccessTokenManager;
 import jp.reflexworks.taggingservice.plugin.CacheManager;
 import jp.reflexworks.taggingservice.plugin.EMailManager;
 import jp.reflexworks.taggingservice.plugin.OAuthManager;
+import jp.reflexworks.taggingservice.plugin.PasskeyManager;
 import jp.reflexworks.taggingservice.plugin.ServiceManager;
 import jp.reflexworks.taggingservice.plugin.UserManager;
 import jp.reflexworks.taggingservice.plugin.def.UserManagerDefaultConst.AdduserType;
@@ -61,6 +62,7 @@ import jp.reflexworks.taggingservice.util.GroupUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 import jp.reflexworks.taggingservice.util.UserUtil;
+import jp.reflexworks.taggingservice.util.VerifyMailUtil;
 import jp.sourceforge.reflex.util.NumberingUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
@@ -2321,6 +2323,8 @@ public class UserManagerDefault implements UserManager {
 			String userTopUri = getUserTopUriByUid(uid);
 			EntryBase userTopEntry = reflexContext.getEntry(userTopUri, false);
 			String oldAccount = userTopEntry.title;
+			// 変更前のメールアドレス (contributor.emailを直接参照する)
+			String oldEmail = VerifyMailUtil.getEmail(userTopEntry);
 			userTopEntry.title = newAccount;
 			if (!StringUtils.isBlank(newNickname)) {
 				userTopEntry.subtitle = newNickname;
@@ -2338,12 +2342,18 @@ public class UserManagerDefault implements UserManager {
 				}
 			}
 			if (!setNewEmail) {
-				Contributor contributor = new Contributor();
-				contributor.email = newEmail;
-				contributors.add(contributor);
+				// (2026.12.10) アカウントと対応しないメールアドレス(メールアドレス登録更新で登録したもの)がある場合は置き換える。
+				// メールアドレスが2つ設定されることを防ぐ。メールアドレスがない場合は追加する。
+				VerifyMailUtil.setEmail(userTopEntry, newEmail);
 			}
 			FeedBase feed = TaggingEntryUtil.createFeed(serviceName);
 			feed.addEntry(userTopEntry);
+			// (2026.12.10) 変更前のメールアドレスがある場合、メールアドレス変更日時を記録する。
+			boolean isEmailChanged = !StringUtils.isBlank(oldEmail) &&
+					!oldEmail.equalsIgnoreCase(newEmail);
+			if (isEmailChanged) {
+				feed.addEntry(getEmailChangedEntryForUpdate(uid, systemContext));
+			}
 			// パスワード設定 : パスワードの指定がない場合のみ設定可(ソーシャルアカウントにメールアドレスログイン情報を追加する場合)
 			if (!StringUtils.isBlank(newPassword)) {
 				EntryBase userAuthEntry = getUserAuthEntryByUid(uid, systemContext);
@@ -2373,6 +2383,13 @@ public class UserManagerDefault implements UserManager {
 			systemContext.deleteCacheString(changeaccountEmailUri);
 			systemContext.deleteCacheLong(changeaccountErrorCountUri);
 
+			// (2026.12.10) 変更前のメールアドレス宛に送ったPasskey登録用の確認コードを無効にする。
+			deletePasskeyVerifyCache(uid, systemContext);
+			// (2026.12.10) 変更前のメールアドレスに変更通知メールを送信する。
+			if (isEmailChanged) {
+				sendChangeemailNotice(oldEmail, newEmail, newAccount, systemContext);
+			}
+
 			return userTopEntry;
 
 		} finally {
@@ -2380,6 +2397,274 @@ public class UserManagerDefault implements UserManager {
 			if (interimUserTopEntry != null) {
 				systemContext.deleteFolder(interimUserTopEntry.getMyUri(), true, true);
 			}
+		}
+	}
+
+	/**
+	 * メールアドレス登録更新のための確認コードメール送信.
+	 * アカウントは変更せず、メールアドレス(contributor.email)のみ登録・更新する。
+	 * @param feed メールアドレス登録更新情報 (contributor.emailに新メールアドレス、メールのタイトル・本文は任意)
+	 * @param reflexContext ReflexContext
+	 */
+	public void changeemail(FeedBase feed, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		// feedチェック
+		checkUserAuthFeed(feed);
+		// changeemailはEntry1件のみ
+		EntryBase entry = feed.entry.get(0);
+
+		String serviceName = reflexContext.getServiceName();
+		RequestInfo requestInfo = reflexContext.getRequestInfo();
+		ConnectionInfo connectionInfo = reflexContext.getConnectionInfo();
+		SystemContext systemContext = new SystemContext(reflexContext.getAuth(),
+				requestInfo, connectionInfo);
+		String uid = reflexContext.getUid();
+
+		// 新メールアドレスの入力チェック
+		String newEmail = VerifyMailUtil.getEmail(entry);
+		CheckUtil.checkNotNull(newEmail, "email");
+		CheckUtil.checkMailAddress(newEmail);
+
+		// ユーザの状況チェック
+		EntryBase userTopEntry = getUserTopEntryByUid(uid, false, systemContext);
+		checkChangeemail(userTopEntry, newEmail);
+
+		// メール設定チェック
+		EntryBase mailEntry = VerifyMailUtil.getMailEntry(entry,
+				UserManagerDefaultConst.URI_SETTINGS_CHANGEEMAIL, systemContext);
+		if (mailEntry == null) {
+			throw new InvalidServiceSettingException("There is no mail setting. (changeemail)");
+		}
+
+		// 確認コードを発行
+		String verifyCode = VerifyMailUtil.createVerifyCode(serviceName);
+
+		// キャッシュ(Redis)に登録。有効期限はRXIDと同じ。
+		// キー:/_changeemail/{UID}/email、値:新メールアドレス
+		// キー:/_changeemail/{UID}/verify、値:確認コード
+		// キー:/_changeemail/{UID}/error_count、値:0 (確認コード不一致回数)
+		String changeemailTopUri = getChangeemailUriByUid(uid);
+		int expireSec = VerifyMailUtil.getVerifyExpireSec(serviceName);
+		systemContext.setCacheString(changeemailTopUri + UserManagerDefaultConst.URI_EMAIL,
+				newEmail, expireSec);
+		systemContext.setCacheString(changeemailTopUri + UserManagerDefaultConst.URI_VERIFY,
+				verifyCode, expireSec);
+		systemContext.setCacheLong(changeemailTopUri + UserManagerDefaultConst.URI_ERROR_COUNT,
+				0, expireSec);
+
+		// メール本文の置換
+		mailEntry.summary = replaceMessage(mailEntry.summary, verifyCode, systemContext);
+		if (mailEntry.content != null && !StringUtils.isBlank(mailEntry.content._$$text)) {
+			mailEntry.content._$$text = replaceMessage(mailEntry.content._$$text, verifyCode,
+					systemContext);
+		}
+		VerifyMailUtil.replaceMailBody(mailEntry, UserManagerDefaultConst.REPLACE_REGEX_ACCOUNT,
+				userTopEntry.title);
+
+		// 新メールアドレス宛にメール送信
+		if (logger.isDebugEnabled()) {
+			StringBuilder sb = new StringBuilder();
+			sb.append(LogUtil.getRequestInfoStr(requestInfo));
+			sb.append("[changeemail] sendMail. uid=");
+			sb.append(uid);
+			logger.debug(sb.toString());
+		}
+		systemContext.sendMail(mailEntry, newEmail, null);
+	}
+
+	/**
+	 * メールアドレス登録更新.
+	 * @param verifyCode 確認コード
+	 * @param reflexContext ReflexContext
+	 * @return 更新後のユーザトップエントリー
+	 */
+	public EntryBase verifyChangeemail(String verifyCode, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		RequestInfo requestInfo = reflexContext.getRequestInfo();
+		ConnectionInfo connectionInfo = reflexContext.getConnectionInfo();
+		ReflexAuthentication auth = reflexContext.getAuth();
+		String serviceName = auth.getServiceName();
+		SystemContext systemContext = new SystemContext(auth, requestInfo, connectionInfo);
+		String uid = auth.getUid();
+
+		String changeemailTopUri = getChangeemailUriByUid(uid);
+		String changeemailEmailUri = changeemailTopUri + UserManagerDefaultConst.URI_EMAIL;
+		String changeemailVerifyUri = changeemailTopUri + UserManagerDefaultConst.URI_VERIFY;
+		String changeemailErrorCountUri = changeemailTopUri + UserManagerDefaultConst.URI_ERROR_COUNT;
+
+		// キャッシュの不一致回数が上限を超えている場合はエラー。
+		Long verifyErrorCnt = systemContext.getCacheLong(changeemailErrorCountUri);
+		if (verifyErrorCnt != null &&
+				verifyErrorCnt > VerifyMailUtil.getVerifyFailedCount(serviceName)) {
+			AuthenticationException ae = new AuthenticationException("Verify failed count exceeded.");
+			ae.setSubMessage("Verify failed count exceeded: " + verifyErrorCnt);
+			throw ae;
+		}
+
+		// キャッシュから新メールアドレス・確認コードを取得する。
+		String newEmail = systemContext.getCacheString(changeemailEmailUri);
+		String verifyCodeOfCache = systemContext.getCacheString(changeemailVerifyUri);
+		if (StringUtils.isBlank(newEmail) || StringUtils.isBlank(verifyCodeOfCache)) {
+			// 有効期限切れ、または登録なし
+			AuthenticationException ae = new AuthenticationException("The email change has timed out.");
+			ae.setSubMessage("The email change has timed out. uid=" + uid);
+			throw ae;
+		}
+
+		// 確認コードの照合
+		if (StringUtils.isBlank(verifyCode) || !verifyCode.equals(verifyCodeOfCache)) {
+			systemContext.incrementCache(changeemailErrorCountUri, 1);
+			AuthenticationException ae = new AuthenticationException("The verification codes do not match.");
+			StringBuilder sb = new StringBuilder();
+			sb.append("The verification codes do not match. account=");
+			sb.append(auth.getAccount());
+			sb.append(", failed count=");
+			sb.append(verifyErrorCnt != null ? verifyErrorCnt : 0);
+			ae.setSubMessage(sb.toString());
+			throw ae;
+		}
+		// 確認コードは1回のみ使用可能。削除できなかった場合は他のリクエストで使用済み。
+		if (!systemContext.deleteCacheString(changeemailVerifyUri)) {
+			AuthenticationException ae = new AuthenticationException("The email change has timed out.");
+			ae.setSubMessage("The verification code has already been used. uid=" + uid);
+			throw ae;
+		}
+
+		// ユーザの状況を再チェック
+		EntryBase userTopEntry = getUserTopEntryByUid(uid, false, systemContext);
+		checkChangeemail(userTopEntry, newEmail);
+		String oldEmail = VerifyMailUtil.getEmail(userTopEntry);
+
+		// ユーザトップエントリーのメールアドレスを更新 (楽観的排他)
+		VerifyMailUtil.setEmail(userTopEntry, newEmail);
+		FeedBase feed = TaggingEntryUtil.createFeed(serviceName);
+		feed.addEntry(userTopEntry);
+		// 変更前のメールアドレスがある場合、メールアドレス変更日時を記録する。
+		boolean isEmailChanged = !StringUtils.isBlank(oldEmail);
+		if (isEmailChanged) {
+			feed.addEntry(getEmailChangedEntryForUpdate(uid, systemContext));
+		}
+		systemContext.put(feed);
+
+		// キャッシュの削除
+		systemContext.deleteCacheString(changeemailEmailUri);
+		systemContext.deleteCacheLong(changeemailErrorCountUri);
+		// 変更前のメールアドレス宛に送ったPasskey登録用の確認コードを無効にする。
+		deletePasskeyVerifyCache(uid, systemContext);
+
+		// 変更前のメールアドレスに変更通知メールを送信する。
+		if (isEmailChanged) {
+			sendChangeemailNotice(oldEmail, newEmail, userTopEntry.title, systemContext);
+		}
+		return userTopEntry;
+	}
+
+	/**
+	 * メールアドレス登録更新の状況チェック.
+	 * @param userTopEntry ユーザトップエントリー
+	 * @param newEmail 新メールアドレス
+	 */
+	private void checkChangeemail(EntryBase userTopEntry, String newEmail) {
+		if (userTopEntry == null) {
+			throw new IllegalParameterException("The user does not exist.");
+		}
+		// アカウントがメールアドレス形式の場合はエラー。(アカウント変更を使用する)
+		if (isMailAddress(userTopEntry.title)) {
+			throw new IllegalParameterException(
+					"The account is an email address. Please use change account.");
+		}
+		// 現在のメールアドレスと同じ場合はエラー。
+		String currentEmail = VerifyMailUtil.getEmail(userTopEntry);
+		if (!StringUtils.isBlank(currentEmail) && currentEmail.equalsIgnoreCase(newEmail)) {
+			throw new IllegalParameterException("The email address is the same as the current one.");
+		}
+	}
+
+	/**
+	 * メールアドレス登録更新に使用するURI(/_changeemail/{uid})を取得.
+	 * @param uid UID
+	 * @return メールアドレス登録更新に使用するURI(/_changeemail/{uid})
+	 */
+	private String getChangeemailUriByUid(String uid) {
+		StringBuilder sb = new StringBuilder();
+		sb.append(UserManagerDefaultConst.URI_CHANGEEMAIL);
+		sb.append("/");
+		sb.append(uid);
+		return sb.toString();
+	}
+
+	/**
+	 * 更新用のメールアドレス変更日時エントリー(/_user/{UID}/email_changed)を取得.
+	 * 登録済みの場合は取得したエントリー(楽観的排他のため)、未登録の場合は新規エントリーを返す。
+	 * updatedは更新時に設定される。
+	 * @param uid UID
+	 * @param systemContext SystemContext
+	 * @return 更新用のメールアドレス変更日時エントリー
+	 */
+	private EntryBase getEmailChangedEntryForUpdate(String uid, SystemContext systemContext)
+	throws IOException, TaggingException {
+		String uri = getUserTopUriByUid(uid) + UserManagerDefaultConst.URI_LAYER_EMAIL_CHANGED;
+		EntryBase entry = systemContext.getEntry(uri, false);
+		if (entry == null) {
+			entry = TaggingEntryUtil.createEntry(systemContext.getServiceName());
+			entry.setMyUri(uri);
+		}
+		return entry;
+	}
+
+	/**
+	 * Passkey登録用の確認コードのキャッシュを削除.
+	 * メールアドレス変更時、変更前のメールアドレス宛に送った確認コードを無効にするため。
+	 * @param uid UID
+	 * @param systemContext SystemContext
+	 */
+	private void deletePasskeyVerifyCache(String uid, SystemContext systemContext)
+	throws IOException, TaggingException {
+		StringBuilder sb = new StringBuilder();
+		sb.append(UserManagerDefaultConst.URI_PASSKEYVERIFY);
+		sb.append("/");
+		sb.append(uid);
+		String passkeyVerifyTopUri = sb.toString();
+		systemContext.deleteCacheString(passkeyVerifyTopUri + UserManagerDefaultConst.URI_VERIFY);
+		systemContext.deleteCacheLong(passkeyVerifyTopUri + UserManagerDefaultConst.URI_ERROR_COUNT);
+	}
+
+	/**
+	 * 変更前のメールアドレスに変更通知メールを送信.
+	 * /_settings/changeemail_notice の設定がない場合は送信しない。
+	 * 送信に失敗してもエラーとせず、ログを出力する。
+	 * @param oldEmail 変更前のメールアドレス
+	 * @param newEmail 新メールアドレス
+	 * @param account アカウント (変更後)
+	 * @param systemContext SystemContext
+	 */
+	private void sendChangeemailNotice(String oldEmail, String newEmail, String account,
+			SystemContext systemContext) {
+		RequestInfo requestInfo = systemContext.getRequestInfo();
+		try {
+			EntryBase mailEntry = VerifyMailUtil.getMailEntry(null,
+					UserManagerDefaultConst.URI_SETTINGS_CHANGEEMAIL_NOTICE, systemContext);
+			if (mailEntry == null) {
+				if (logger.isDebugEnabled()) {
+					logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
+							"[sendChangeemailNotice] There is no mail setting. (changeemail_notice)");
+				}
+				return;
+			}
+			VerifyMailUtil.replaceMailBody(mailEntry, UserManagerDefaultConst.REPLACE_REGEX_EMAIL,
+					VerifyMailUtil.maskEmail(newEmail));
+			VerifyMailUtil.replaceMailBody(mailEntry, UserManagerDefaultConst.REPLACE_REGEX_ACCOUNT,
+					account);
+			systemContext.sendMail(mailEntry, oldEmail, null);
+
+		} catch (IOException | TaggingException | RuntimeException e) {
+			StringBuilder sb = new StringBuilder();
+			sb.append(LogUtil.getRequestInfoStr(requestInfo));
+			sb.append("[sendChangeemailNotice] Error occured. ");
+			sb.append(e.getClass().getName());
+			sb.append(": ");
+			sb.append(e.getMessage());
+			logger.warn(sb.toString(), e);
 		}
 	}
 
@@ -3541,6 +3826,10 @@ public class UserManagerDefault implements UserManager {
 		SystemContext systemContext = new SystemContext(serviceName,
 				requestInfo, connectionInfo);
 		checkChangeUserstatus(feed, systemContext);
+		if (Constants.USERSTATUS_ACTIVATED.equals(userstatus)) {
+			// 仮登録ユーザは有効化できない。
+			checkNotInterimForActivate(feed, systemContext);
+		}
 		// ユーザステータス更新
 		List<EntryBase> entries = new ArrayList<EntryBase>();
 		for (EntryBase entry : feed.entry) {
@@ -3619,6 +3908,33 @@ public class UserManagerDefault implements UserManager {
 		}
 		EntryBase updEntry = retFeed.entry.get(retFeed.entry.size() - 1);
 		return getUserstatusEntry(updEntry, serviceName);
+	}
+
+	/**
+	 * 有効化対象に仮登録ユーザが含まれていないかチェック.
+	 * <p>
+	 * メールアドレス形式のユーザは、メールアドレスの有効性確認のため仮登録となる。
+	 * 本登録はメールのリンクからのログインで行う(パスワードの確定、ACL設定、初期処理)。
+	 * 管理者であっても、有効化(activateuser)で本登録とすることはできない。
+	 * 一括指定の場合、1件でも仮登録ユーザが含まれていればどのユーザも更新しない。
+	 * </p>
+	 * @param feed ユーザステータス更新の入力feed (entryにURI /_user/{UID} がセットされていること)
+	 * @param systemContext SystemContext
+	 * @throws IllegalParameterException 仮登録ユーザが含まれている場合
+	 */
+	private void checkNotInterimForActivate(FeedBase feed, SystemContext systemContext)
+	throws IOException, TaggingException {
+		for (EntryBase entry : feed.entry) {
+			// 事前の入力チェックでURI (/_user/{UID}) がセットされている。
+			String myUri = entry.getMyUri();
+			EntryBase userTopEntry = systemContext.getEntry(myUri, true);
+			if (userTopEntry != null &&
+					Constants.USERSTATUS_INTERIM.equals(getUserstatus(userTopEntry))) {
+				throw new IllegalParameterException(
+						"The user is interim and cannot be activated. Please complete the registration from the email. " +
+						myUri);
+			}
+		}
 	}
 
 	/**
@@ -3772,6 +4088,11 @@ public class UserManagerDefault implements UserManager {
 		OAuthManager oauthManager = TaggingEnvUtil.getOAuthManager();
 		if (oauthManager != null) {
 			oauthManager.deleteUser(uid, reflexContext);
+		}
+		// Passkeyの登録があれば削除する。(credentialIdの逆引きエントリーも削除)
+		PasskeyManager passkeyManager = TaggingEnvUtil.getPasskeyManager();
+		if (passkeyManager != null) {
+			passkeyManager.deleteUser(uid, reflexContext);
 		}
 		// グループはエイリアスのため、最後にグループエントリー本体を削除する必要あり。そのためのキーリストを取得。
 		List<String> groupUris = getGroupUris(uid, reflexContext);

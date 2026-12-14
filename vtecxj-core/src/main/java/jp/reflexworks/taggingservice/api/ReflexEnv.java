@@ -28,6 +28,7 @@ import jp.reflexworks.taggingservice.plugin.MessageManager;
 import jp.reflexworks.taggingservice.plugin.MonitorManager;
 import jp.reflexworks.taggingservice.plugin.NamespaceManager;
 import jp.reflexworks.taggingservice.plugin.OAuthManager;
+import jp.reflexworks.taggingservice.plugin.PasskeyManager;
 import jp.reflexworks.taggingservice.plugin.PaymentManager;
 import jp.reflexworks.taggingservice.plugin.PdfManager;
 import jp.reflexworks.taggingservice.plugin.PropertyManager;
@@ -405,6 +406,12 @@ public interface ReflexEnv extends BaseReflexEnv {
 	 * @return OAuth管理プラグイン
 	 */
 	public OAuthManager getOAuthManager();
+
+	/**
+	 * Passkey管理プラグインを取得.
+	 * @return Passkey管理プラグイン。設定がない場合null
+	 */
+	public PasskeyManager getPasskeyManager();
 
 	/**
 	 * Secret管理プラグインを取得.

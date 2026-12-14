@@ -32,6 +32,19 @@ public interface ReflexPushNotificationConst {
 	/** URN : Expo登録トークンの長さ */
 	public static final int URN_PREFIX_EXPO_LEN = URN_PREFIX_EXPO.length();
 
+	/** 設定 : Expo Push通知リクエストのタイムアウト時間(ミリ秒) */
+	public static final String EXPO_PUSH_TIMEOUT_MILLIS = "_expo.push.timeout.millis";
+	/** 設定デフォルト : Expo Push通知リクエストのタイムアウト時間(ミリ秒) */
+	public static final int EXPO_PUSH_TIMEOUT_MILLIS_DEFAULT = 20000;
+	/** Expo Push API 送信URL */
+	public static final String EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send";
+	/** Expo Push API 1リクエストあたりの最大送信先数 */
+	public static final int EXPO_PUSH_CHUNK_LIMIT = 100;
+	/** Expo Push API チケットのステータス : 成功 */
+	public static final String EXPO_TICKET_STATUS_OK = "ok";
+	/** Expo Push API チケットのステータス : 失敗 */
+	public static final String EXPO_TICKET_STATUS_ERROR = "error";
+
 	/** Expo push通知のdataに設定するキー : message */
 	public static final String MESSAGE = "message";
 	/** Expo push通知のdataに設定するキー : imageurl */
