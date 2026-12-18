@@ -4,6 +4,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.net.HttpURLConnection;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -22,7 +27,6 @@ import jp.reflexworks.taggingservice.api.ConnectionInfo;
 import jp.reflexworks.taggingservice.api.ReflexRequest;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.blogic.ServiceBlogic;
-import jp.reflexworks.taggingservice.blogic.SessionBlogic;
 import jp.reflexworks.taggingservice.blogic.UserBlogic;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.AuthenticationException;
@@ -66,6 +70,11 @@ public class OAuthUtil {
 		if (StringUtils.isBlank(provider)) {
 			return null;
 		}
+		// プロバイダ名は英小文字で始まる英小文字・数字のみ。
+		// (大文字小文字を区別しないファイルシステムで、別名のクラスファイルが読み込まれることを防ぐ。)
+		if (!provider.matches(OAuthConst.REGEX_PROVIDER)) {
+			return null;
+		}
 		StringBuilder sb = new StringBuilder();
 		sb.append(OAuthConst.OAUTHPROVIDER_PACKAGE);
 		sb.append(".");
@@ -86,6 +95,26 @@ public class OAuthUtil {
 			}
 			return null;
 		}
+	}
+
+	/**
+	 * プロバイダ名からOAuthProviderのインスタンスを取得.
+	 * プロバイダ名が不正(実装クラスが存在しない、または大文字小文字が異なる)の場合はエラー。
+	 * @param provider プロバイダ名
+	 * @return OAuthProviderのインスタンス
+	 * @throws IllegalParameterException プロバイダ名が不正な場合
+	 */
+	public static OAuthProvider getOAuthProvider(String provider) {
+		Class<OAuthProvider> providerCls = getOAuthProviderClass(provider);
+		if (providerCls == null) {
+			throw new IllegalParameterException("Invalid provider. " + provider);
+		}
+		OAuthProvider oauthProvider = getInstance(providerCls);
+		// クラス名は先頭を大文字に変換して検索するため、プロバイダ名の完全一致を確認する。
+		if (!oauthProvider.getProviderName().equals(provider)) {
+			throw new IllegalParameterException("Invalid provider. " + provider);
+		}
+		return oauthProvider;
 	}
 
 	/**
@@ -278,14 +307,14 @@ public class OAuthUtil {
 	}
 
 	/**
-	 * OAuth情報のexpire(秒)を取得.
-	 * システム管理サービスのセッションと同じ長さとする。
+	 * OAuth情報(state)のexpire(秒)を取得.
+	 * システムプロパティ「_oauth.state.expire.sec」で設定する。デフォルトは600秒。
 	 * @param serviceName サービス名
 	 * @return OAuth情報のexpire(秒)
 	 */
 	public static int getOAuthExpireSec(String serviceName) throws TaggingException {
-		SessionBlogic sessionBlogic = new SessionBlogic();
-		return sessionBlogic.getSessionExpire(serviceName);
+		return TaggingEnvUtil.getSystemPropInt(OAuthConst.OAUTH_STATE_EXPIRE_SEC,
+				OAuthConst.OAUTH_STATE_EXPIRE_SEC_DEFAULT);
 	}
 
 	/**
@@ -300,6 +329,132 @@ public class OAuthUtil {
 	throws IOException, TaggingException {
 		String secretUri = getSecretUri(provider, secret);
 		return systemContext.getCacheString(secretUri);
+	}
+
+	/**
+	 * Redisに格納するPKCE code_verifierのキーを取得.
+	 * キー: /_oauthsecret/{provider}/{secret}/code_verifier
+	 * @param provider プロバイダ名
+	 * @param secret secret(state)
+	 * @return キー
+	 */
+	public static String getCodeVerifierUri(String provider, String secret) {
+		return getSecretUri(provider, secret) + OAuthConst.URI_CODE_VERIFIER;
+	}
+
+	/**
+	 * PKCE code_verifierを生成し、Redisに登録する.
+	 * 有効期限はstateと同じ。
+	 * @param provider プロバイダ名
+	 * @param secret secret(state)
+	 * @param systemContext SystemContext
+	 * @return code_verifier
+	 */
+	public static String createCodeVerifier(String provider, String secret,
+			SystemContext systemContext)
+	throws IOException, TaggingException {
+		// 英数字のみのランダム文字列 (RFC 7636 の unreserved文字の範囲内)
+		String codeVerifier = NumberingUtil.randomString(OAuthConst.CODE_VERIFIER_LEN);
+		systemContext.setCacheString(getCodeVerifierUri(provider, secret), codeVerifier,
+				getOAuthExpireSec(systemContext.getServiceName()));
+		return codeVerifier;
+	}
+
+	/**
+	 * PKCE code_challenge (S256) を取得.
+	 * BASE64URL(SHA256(code_verifier)) (パディングなし)
+	 * @param codeVerifier code_verifier
+	 * @return code_challenge
+	 */
+	public static String getCodeChallenge(String codeVerifier) {
+		try {
+			MessageDigest md = MessageDigest.getInstance("SHA-256");
+			byte[] digest = md.digest(codeVerifier.getBytes(StandardCharsets.US_ASCII));
+			return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/**
+	 * stateが正しいかどうかチェックし、使用済みとしてRedisから削除する.
+	 * stateは一度しか使用できない。同時に同じstateで処理された場合、削除できた1件のみ有効とする。
+	 * @param systemContext SystemContext
+	 * @param provider プロバイダ名
+	 * @param secret secret(state)
+	 * @return PKCE code_verifier。登録がない場合null。
+	 * @throws AuthenticationException stateが不正、または使用済みの場合
+	 */
+	public static String consumeSecret(SystemContext systemContext, String provider,
+			String secret)
+	throws IOException, TaggingException {
+		checkSecret(systemContext, provider, secret);
+		String codeVerifierUri = getCodeVerifierUri(provider, secret);
+		String codeVerifier = systemContext.getCacheString(codeVerifierUri);
+		boolean isDeleted = systemContext.deleteCacheString(getSecretUri(provider, secret));
+		if (!isDeleted) {
+			// 他のリクエストで使用済み
+			throw newInvalidStateException();
+		}
+		if (codeVerifier != null) {
+			systemContext.deleteCacheString(codeVerifierUri);
+		}
+		return codeVerifier;
+	}
+
+	/**
+	 * stateが正しいかどうかチェックする. (削除はしない)
+	 * @param systemContext SystemContext
+	 * @param provider プロバイダ名
+	 * @param secret secret(state)
+	 * @throws AuthenticationException stateが不正な場合
+	 */
+	private static void checkSecret(SystemContext systemContext, String provider,
+			String secret)
+	throws IOException, TaggingException {
+		if (StringUtils.isBlank(secret)) {
+			throw newInvalidStateException();
+		}
+		String serviceName = systemContext.getServiceName();
+		String retServiceName = getServiceNameBySecret(systemContext, provider, secret);
+		if (!serviceName.equals(retServiceName)) {
+			throw newInvalidStateException();
+		}
+	}
+
+	/**
+	 * state不正エラーを生成.
+	 * @return 認証エラー
+	 */
+	private static AuthenticationException newInvalidStateException() {
+		AuthenticationException ae = new AuthenticationException("Invalid state.");
+		ae.setSubMessage("Invalid state.");
+		return ae;
+	}
+
+	/**
+	 * ソーシャルアカウントの文字種チェック.
+	 * ソーシャルアカウントはキー /_oauth/{provider}/{ソーシャルアカウント} と、
+	 * アカウント {ソーシャルアカウント}@@{provider} に使用するため、英数字と「-」「_」「.」のみ許可する。
+	 * 使用できない文字を除去すると別のソーシャルアカウントと同じキーになる恐れがあるため、エラーとする。
+	 * @param provider プロバイダ名
+	 * @param oauthId ソーシャルアカウント
+	 * @throws AuthenticationException 使用できない文字が含まれる場合
+	 */
+	public static void checkSocialAccount(String provider, String oauthId)
+	throws AuthenticationException {
+		if (StringUtils.isBlank(oauthId) || !oauthId.matches(OAuthConst.REGEX_SOCIAL_ACCOUNT)) {
+			throw newAuthenticationException(provider, "Invalid social account.");
+		}
+	}
+
+	/**
+	 * URLエンコード (UTF-8)
+	 * @param val 値
+	 * @return URLエンコードした値。nullの場合は空文字。
+	 */
+	public static String urlEncode(String val) {
+		return URLEncoder.encode(StringUtils.null2blank(val), StandardCharsets.UTF_8);
 	}
 
 	/**

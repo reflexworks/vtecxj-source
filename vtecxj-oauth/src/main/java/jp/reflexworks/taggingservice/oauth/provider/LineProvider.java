@@ -1,57 +1,61 @@
 package jp.reflexworks.taggingservice.oauth.provider;
 
 import java.io.IOException;
-import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import jp.reflexworks.servlet.HttpStatus;
-import jp.reflexworks.taggingservice.api.ReflexRequest;
-import jp.reflexworks.taggingservice.api.ReflexResponse;
+import jp.reflexworks.servlet.ReflexServletConst;
 import jp.reflexworks.taggingservice.api.RequestInfo;
-import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.oauth.OAuthConst;
 import jp.reflexworks.taggingservice.oauth.OAuthInfo;
 import jp.reflexworks.taggingservice.oauth.OAuthProvider;
 import jp.reflexworks.taggingservice.oauth.OAuthResponseInfo;
 import jp.reflexworks.taggingservice.oauth.OAuthUtil;
-import jp.reflexworks.taggingservice.sys.SystemContext;
 import jp.reflexworks.taggingservice.util.Constants;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
- * OAuthプロバイダ : Line
+ * OAuthプロバイダ : LINE
+ * <p>
+ * LINEログイン v2.1 を使用する。scopeは profile のみ。
+ * 認可コードフローにPKCE(S256)を使用する。
+ * </p>
  */
 public class LineProvider implements OAuthProvider {
-	
+
 	/** 認証URL (GET) */
 	private static final String AUTHORIZATION_URL = "https://access.line.me/oauth2/v2.1/authorize";
-	
 	/** アクセストークンURL (POST) */
 	private static final String ACCESSTOKEN_URL = "https://api.line.me/oauth2/v2.1/token";
 	/** アクセストークン取得メソッド */
 	private static final String ACCESSTOKEN_METHOD = Constants.POST;
-	
-	/** ユーザ情報取得URL (GET) */
-	/*
-	  ★ Header
-	   Authorization: Bearer {Access token}
+	/**
+	 * ユーザ情報取得URL (GET)
+	 * Header
+	 *   Authorization: Bearer {Access token}
 	 */
 	private static final String USER_URL = "https://api.line.me/v2/profile";
 	/** ユーザ情報取得メソッド */
 	private static final String USER_METHOD = Constants.GET;
-	/** ユーザ情報 : sub (GUID) */
+	/** scope */
+	private static final String SCOPE = "profile";
+	/** ユーザ情報 : ユーザID (GUID) */
 	private static final String GUID = "userId";
 	/** ユーザ情報 : ニックネーム */
 	private static final String NICKNAME = "displayName";
-	
+	/** エラーレスポンス : error_description */
+	private static final String ERROR_DESCRIPTION = "error_description";
+
 	/** ロガー. */
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
-	
+
 	/** プロバイダ名 */
 	private final String providerName = OAuthUtil.getProviderName(this.getClass());
 
@@ -59,185 +63,186 @@ public class LineProvider implements OAuthProvider {
 	 * プロバイダ名を取得.
 	 * @return プロバイダ名
 	 */
+	@Override
 	public String getProviderName() {
 		return providerName;
 	}
-	
+
 	/**
-	 * OAuthプロバイダへ認証要求開始
-	 *   ・secretを生成
-	 *   ・Redisにsecretをキーにサービス名を登録
-	 * @param req リクエスト
-	 * @param resp レスポンス
+	 * 認可リクエストURLを生成.
+	 * @param state state
+	 * @param codeChallenge PKCEのcode_challenge (S256)
+	 * @param serviceName サービス名
+	 * @return 認可リクエストURL
 	 */
-	public void oauth(ReflexRequest req, ReflexResponse resp) 
+	@Override
+	public String getAuthorizationUrl(String state, String codeChallenge, String serviceName)
 	throws IOException, TaggingException {
-		String serviceName = req.getServiceName();
-		RequestInfo requestInfo = req.getRequestInfo();
-		SystemContext systemContext = new SystemContext(serviceName, 
-				requestInfo, req.getConnectionInfo());
-		if (logger.isDebugEnabled()) {
-			logger.debug(LogUtil.getRequestInfoStr(requestInfo) + 
-					"[oauth] start. providerName=" + getProviderName());
-		}
-		
-		// secretを生成しRedisに登録
-		String secret = OAuthUtil.createSecret(getProviderName(), systemContext);
-		
-		// リダイレクト
-		String authorizationUrl = getAuthorizationUrl(req, secret, systemContext);
-		resp.sendRedirect(authorizationUrl);
-	}
-	
-	/**
-	 * リダイレクトURLを生成.
-	 * @param req リクエスト
-	 * @param secret secret
-	 * @param systemContext SystemContext
-	 * @return リダイレクトURL
-	 */
-	private String getAuthorizationUrl(ReflexRequest req, String secret,
-			SystemContext systemContext) 
-	throws IOException, TaggingException {
-		String serviceName = systemContext.getServiceName();
-		// client_id
 		String clientId = OAuthUtil.getClientId(getProviderName(), serviceName);
-		// redirect_url
-		String redirectUrl = OAuthUtil.getRedirectUri(getProviderName(), serviceName);
-		
+		String redirectUri = OAuthUtil.getRedirectUri(getProviderName(), serviceName);
+
 		StringBuilder sb = new StringBuilder();
 		sb.append(AUTHORIZATION_URL);
 		sb.append("?");
-		sb.append("response_type=code");
+		sb.append(OAuthConst.PARAM_RESPONSE_TYPE);
+		sb.append("=");
+		sb.append(OAuthConst.CODE);
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_CLIENT_ID);
 		sb.append("=");
-		sb.append(clientId);	// チャネルID
+		sb.append(OAuthUtil.urlEncode(clientId));	// チャネルID
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_REDIRECT_URI);
 		sb.append("=");
-		sb.append(URLEncoder.encode(redirectUrl, OAuthConst.ENCODING));
+		sb.append(OAuthUtil.urlEncode(redirectUri));
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_STATE);
 		sb.append("=");
-		sb.append(secret);
-		sb.append("&scope=profile");
-		
+		sb.append(OAuthUtil.urlEncode(state));
+		sb.append("&");
+		sb.append(OAuthConst.PARAM_SCOPE);
+		sb.append("=");
+		sb.append(SCOPE);
+		if (!StringUtils.isBlank(codeChallenge)) {
+			sb.append("&");
+			sb.append(OAuthConst.PARAM_CODE_CHALLENGE);
+			sb.append("=");
+			sb.append(OAuthUtil.urlEncode(codeChallenge));
+			sb.append("&");
+			sb.append(OAuthConst.PARAM_CODE_CHALLENGE_METHOD);
+			sb.append("=");
+			sb.append(OAuthConst.CODE_CHALLENGE_METHOD_S256);
+		}
 		return sb.toString();
 	}
-	
+
 	/**
-	 * OAuthプロバイダからcallback.
-	 * ユーザ識別情報を取得するところまで行う。
-	 * @param req リクエスト
-	 * @return OAuth認証で取得したユーザ情報
+	 * 認可コードをアクセストークンに交換し、ユーザ識別情報を取得する.
+	 * @param code 認可コード
+	 * @param codeVerifier PKCEのcode_verifier
+	 * @param serviceName サービス名
+	 * @param requestInfo リクエスト情報 (ログ用)
+	 * @return ユーザ識別情報
 	 */
-	public OAuthInfo callback(ReflexRequest req) 
+	@Override
+	public OAuthInfo getOAuthInfo(String code, String codeVerifier, String serviceName,
+			RequestInfo requestInfo)
 	throws IOException, TaggingException {
-		RequestInfo requestInfo = req.getRequestInfo();
-		RequestParam param = (RequestParam)req.getRequestType();
-		// errorパラメータが設定されている場合はエラー
-		String error = param.getOption(OAuthConst.PARAM_ERROR);
-		if (!StringUtils.isBlank(error)) {
-			throw OAuthUtil.newAuthenticationException(getProviderName(), "error by line: " + error);
-		}
-		
-		// codeとstateを取得
-		String code = param.getOption(OAuthConst.PARAM_CODE);
 		if (StringUtils.isBlank(code)) {
 			throw OAuthUtil.newAuthenticationException(getProviderName(), "OAuth code is not specified.");
 		}
-		String secret = param.getOption(OAuthConst.PARAM_STATE);
-		if (StringUtils.isBlank(secret)) {
-			throw OAuthUtil.newAuthenticationException(getProviderName(), "OAuth state is not specified.");
-		}
-		
-		// 自サービスの処理
-		String serviceName = req.getServiceName();
-		SystemContext systemContext = new SystemContext(serviceName, 
-				req.getRequestInfo(), req.getConnectionInfo());
-		
-		// Redisからstateまたはリクエストトークンをキーにサービス名を取得(存在しなければエラー)
-		String targetService = OAuthUtil.getServiceNameBySecret(systemContext, getProviderName(),
-				secret);
-		if (StringUtils.isBlank(targetService)) {
-			throw OAuthUtil.newAuthenticationException(getProviderName(), "The OAuth secret is not registed. " + secret);
-		}
-		
+
 		// アクセストークンを取得
-		byte[] accessTokenData = getAccessTokenData(req, code, systemContext);
-		OAuthResponseInfo accessTokenRespInfo = OAuthUtil.request(ACCESSTOKEN_URL, 
-				ACCESSTOKEN_METHOD, null, accessTokenData);
+		// レスポンスにはアクセストークン等が含まれるため、ログや例外メッセージに内容を出力しない。
+		byte[] accessTokenData = getAccessTokenData(code, codeVerifier, serviceName);
+		Map<String, String> accessTokenHeaders = new HashMap<>();
+		accessTokenHeaders.put(ReflexServletConst.HEADER_CONTENT_TYPE, OAuthConst.CONTENT_TYPE_FORM);
+		OAuthResponseInfo accessTokenRespInfo = OAuthUtil.request(ACCESSTOKEN_URL,
+				ACCESSTOKEN_METHOD, accessTokenHeaders, accessTokenData);
 		if (logger.isDebugEnabled()) {
-			logger.debug(LogUtil.getRequestInfoStr(requestInfo) + 
-					"[callback] accessToken response: " + accessTokenRespInfo);
+			logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
+					"[getOAuthInfo] accessToken response status: " + accessTokenRespInfo.status);
 		}
 		if (accessTokenRespInfo.status != HttpStatus.SC_OK) {
-			throw OAuthUtil.newAuthenticationException(getProviderName(), "OAuth accessToken response: " + accessTokenRespInfo);
+			throw OAuthUtil.newAuthenticationException(getProviderName(),
+					"Get access token failed. status=" + accessTokenRespInfo.status +
+					getErrorInfo(accessTokenRespInfo));
 		}
-		Map<String, String> accessTokenDataMap = OAuthUtil.convertFromJson(getProviderName(), 
+		Map<String, String> accessTokenDataMap = OAuthUtil.convertFromJson(getProviderName(),
 				accessTokenRespInfo.data);
-		String accessToken = accessTokenDataMap.get(OAuthConst.PARAM_ACCESS_TOKEN);
+		String accessToken = OAuthUtil.getValue(accessTokenDataMap.get(OAuthConst.PARAM_ACCESS_TOKEN));
 		if (StringUtils.isBlank(accessToken)) {
 			throw OAuthUtil.newAuthenticationException(getProviderName(), "You could not get OAuth access token.");
 		}
-		
+
 		// ユーザ情報を取得
-		Map<String, String> userHeaders = OAuthUtil.getAuthorizationHeaders(accessToken, 
+		Map<String, String> userHeaders = OAuthUtil.getAuthorizationHeaders(accessToken,
 				OAuthConst.HEADER_AUTHORIZATION_BEARER);
 		OAuthResponseInfo userRespInfo = OAuthUtil.request(USER_URL, USER_METHOD, userHeaders);
 		if (logger.isDebugEnabled()) {
-			logger.debug(LogUtil.getRequestInfoStr(requestInfo) + 
-					"[callback] user response: " + userRespInfo);
+			logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
+					"[getOAuthInfo] user response status: " + userRespInfo.status);
 		}
 		if (userRespInfo.status != HttpStatus.SC_OK) {
-			throw OAuthUtil.newAuthenticationException(getProviderName(), "user response: " + userRespInfo);
+			throw OAuthUtil.newAuthenticationException(getProviderName(),
+					"Get user information failed. status=" + userRespInfo.status +
+					getErrorInfo(userRespInfo));
 		}
-		Map<String, String> userMap = OAuthUtil.convertFromJson(getProviderName(), 
+		Map<String, String> userMap = OAuthUtil.convertFromJson(getProviderName(),
 				userRespInfo.data);
-		String guid = userMap.get(GUID);
+		String guid = OAuthUtil.getValue(userMap.get(GUID));
 		if (StringUtils.isBlank(guid)) {
 			throw OAuthUtil.newAuthenticationException(getProviderName(), "You could not get OAuth guid.");
 		}
-		String nickname = userMap.get(NICKNAME);
-		
+		String nickname = OAuthUtil.getValue(userMap.get(NICKNAME));
 		return new OAuthInfo(guid, null, nickname);
 	}
-	
+
 	/**
 	 * アクセストークン取得リクエストデータを取得
-	 * @param secret ランダム値
-	 * @param code code
-	 * @param systemContext SystemContext
-	 * @return アクセストークンURL
+	 * @param code 認可コード
+	 * @param codeVerifier PKCEのcode_verifier
+	 * @param serviceName サービス名
+	 * @return アクセストークン取得リクエストデータ (application/x-www-form-urlencoded)
 	 */
-	private byte[] getAccessTokenData(ReflexRequest req, String code, SystemContext systemContext) 
-	throws IOException, TaggingException {
-		String serviceName = systemContext.getServiceName();
+	private byte[] getAccessTokenData(String code, String codeVerifier, String serviceName) {
 		String clientId = OAuthUtil.getClientId(getProviderName(), serviceName);
 		String clientSecret = OAuthUtil.getClientSecret(getProviderName(), serviceName);
 		String redirectUri = OAuthUtil.getRedirectUri(getProviderName(), serviceName);
-		
+
 		StringBuilder sb = new StringBuilder();
-		sb.append("grant_type=authorization_code");
+		sb.append(OAuthConst.PARAM_GRANT_TYPE);
+		sb.append("=");
+		sb.append(OAuthConst.AUTHORIZATION_CODE);
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_CODE);
 		sb.append("=");
-		sb.append(code);
+		sb.append(OAuthUtil.urlEncode(code));
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_REDIRECT_URI);
 		sb.append("=");
-		sb.append(URLEncoder.encode(redirectUri, OAuthConst.ENCODING));
+		sb.append(OAuthUtil.urlEncode(redirectUri));
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_CLIENT_ID);
 		sb.append("=");
-		sb.append(URLEncoder.encode(clientId, OAuthConst.ENCODING));
+		sb.append(OAuthUtil.urlEncode(clientId));
 		sb.append("&");
 		sb.append(OAuthConst.PARAM_CLIENT_SECRET);
 		sb.append("=");
-		sb.append(URLEncoder.encode(clientSecret, OAuthConst.ENCODING));
-		String dataStr = sb.toString();
-		return dataStr.getBytes(OAuthConst.ENCODING);
+		sb.append(OAuthUtil.urlEncode(clientSecret));
+		if (!StringUtils.isBlank(codeVerifier)) {
+			sb.append("&");
+			sb.append(OAuthConst.PARAM_CODE_VERIFIER);
+			sb.append("=");
+			sb.append(OAuthUtil.urlEncode(codeVerifier));
+		}
+		return sb.toString().getBytes(StandardCharsets.UTF_8);
+	}
+
+	/**
+	 * エラーレスポンスからエラー情報(error、error_description)のみ取得する.
+	 * @param respInfo レスポンス情報
+	 * @return エラー情報の文字列。取得できない場合は空文字。
+	 */
+	private String getErrorInfo(OAuthResponseInfo respInfo) {
+		try {
+			Map<String, String> errorMap = OAuthUtil.convertFromJson(getProviderName(), respInfo.data);
+			StringBuilder sb = new StringBuilder();
+			String error = OAuthUtil.getValue(errorMap.get(OAuthConst.PARAM_ERROR));
+			if (!StringUtils.isBlank(error)) {
+				sb.append(" error=");
+				sb.append(error);
+			}
+			String errorDescription = OAuthUtil.getValue(errorMap.get(ERROR_DESCRIPTION));
+			if (!StringUtils.isBlank(errorDescription)) {
+				sb.append(" error_description=");
+				sb.append(errorDescription);
+			}
+			return sb.toString();
+		} catch (IOException | RuntimeException e) {
+			// JSONでない場合
+			return "";
+		}
 	}
 
 }

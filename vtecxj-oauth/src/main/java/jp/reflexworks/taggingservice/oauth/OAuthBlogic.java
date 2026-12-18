@@ -26,6 +26,7 @@ import jp.reflexworks.taggingservice.exception.IllegalParameterException;
 import jp.reflexworks.taggingservice.exception.InvalidServiceSettingException;
 import jp.reflexworks.taggingservice.exception.NoExistingEntryException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
+import jp.reflexworks.taggingservice.plugin.AuthenticationManager;
 import jp.reflexworks.taggingservice.plugin.DatastoreManager;
 import jp.reflexworks.taggingservice.plugin.RequestResponseManager;
 import jp.reflexworks.taggingservice.plugin.UserManager;
@@ -48,48 +49,10 @@ public class OAuthBlogic {
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
 
 	/**
-	 * OAuthプロバイダへリダイレクト処理.
-	 * 一般サービスの場合はシステム管理サービスへリダイレクトする。
-	 * @param req リクエスト
-	 * @param resp レスポンス
-	 * @param oauthProvider OAuthプロバイダ用ビジネスロジック
-	 */
-	void oauth(ReflexRequest req, ReflexResponse resp,
-			OAuthProvider oauthProvider)
-	throws IOException, TaggingException {
-		// OAuth設定があるかどうかチェック
-		checkSettings(oauthProvider, req.getServiceName());
-		// プロバイダのOAuth認可
-		oauthProvider.oauth(req, resp);
-	}
-
-	/**
-	 * OAuthプロバイダから認可後にリダイレクトされた時に呼ばれる処理.
-	 * @param req リクエスト
-	 * @param resp レスポンス
-	 * @param oauthProvider OAuthプロバイダ用ビジネスロジック
-	 */
-	void callback(ReflexRequest req, ReflexResponse resp,
-			OAuthProvider oauthProvider)
-	throws IOException, TaggingException {
-		// OAuth設定があるかどうかチェック
-		checkSettings(oauthProvider, req.getServiceName());
-
-		// コールバック処理
-		// OAuthプロバイダからユーザ識別情報を取得する。
-		OAuthInfo oauthInfo = oauthProvider.callback(req);
-		String provider = oauthProvider.getProviderName();
-		SystemContext systemContext = new SystemContext(req.getServiceName(), 
-				req.getRequestInfo(), req.getConnectionInfo());
-		// TaggingServiceユーザとの紐付け
-		String uid = link(req, resp, provider, oauthInfo, systemContext);
-		// ログイン
-		login(req, resp, provider, uid, systemContext);
-	}
-	
-	/**
 	 * TaggingServiceユーザとの紐付けを行う.
 	 * 未登録の場合はユーザ登録。
+	 * 紐付け済みユーザが本登録(Activated)・無効(Revoked)以外の状態(仮登録、退会等)の場合は、
+	 * 紐付け済みユーザのアカウントで再登録(本登録)する。
 	 * @param req リクエスト
 	 * @param resp レスポンス
 	 * @param provider OAuthプロバイダ名
@@ -98,24 +61,29 @@ public class OAuthBlogic {
 	 * @return UID
 	 */
 	private String link(ReflexRequest req, ReflexResponse resp,
-			String provider, OAuthInfo oauthInfo, SystemContext systemContext) 
+			String provider, OAuthInfo oauthInfo, SystemContext systemContext)
 	throws IOException, TaggingException {
 		String serviceName = req.getServiceName();
 		RequestInfo requestInfo = req.getRequestInfo();
-		
+
 		UserBlogic userBlogic = new UserBlogic();
+
+		// ソーシャルアカウントの文字種チェック
+		String oauthUserId = oauthInfo.getOAuthId();
+		OAuthUtil.checkSocialAccount(provider, oauthUserId);
 
 		// ソーシャルアカウントエントリーを取得
 		// /_oauth/{provider}/{ソーシャルアカウント}
-		String oauthUserId = oauthInfo.getOAuthId();
 		String socialAccountUri = OAuthUtil.getSocialAccountUri(provider, oauthUserId);
 		EntryBase socialAccountEntry = systemContext.getEntry(socialAccountUri);
 		String uid = OAuthUtil.getUidBySocialAccountEntry(provider, socialAccountEntry);
 		boolean isActivated = false;
+		// 紐付け済みユーザのユーザトップエントリー
+		EntryBase linkedUserTopEntry = null;
 		if (!StringUtils.isBlank(uid)) {
 			// ユーザステータスのチェック
-			EntryBase userTopEntry = userBlogic.getUserTopEntryByUid(uid, systemContext);
-			String userStatus = userBlogic.getUserStatusByUserTopEntry(userTopEntry);
+			linkedUserTopEntry = userBlogic.getUserTopEntryByUid(uid, systemContext);
+			String userStatus = userBlogic.getUserStatusByUserTopEntry(linkedUserTopEntry);
 			if (logger.isDebugEnabled()) {
 				StringBuilder sb = new StringBuilder();
 				sb.append(LogUtil.getRequestInfoStr(requestInfo));
@@ -131,23 +99,36 @@ public class OAuthBlogic {
 				isActivated = true;
 			} else if (Constants.USERSTATUS_REVOKED.equals(userStatus)) {
 				throw OAuthUtil.newAuthenticationException(provider, "User status is revoked.");
+			} else if (linkedUserTopEntry == null || StringUtils.isBlank(linkedUserTopEntry.title)) {
+				// ソーシャルアカウントエントリーの紐付け先ユーザが存在しない
+				throw OAuthUtil.newAuthenticationException(provider,
+						"The user linked to the social account does not exist. uid=" + uid);
 			}
 		}
 		if (!isActivated) {
-			// ユーザ登録
-			String account = OAuthUtil.getTaggingAccount(provider, oauthUserId);
+			String account = null;
 			String nickname = oauthInfo.getNickname();
-			FeedBase additionalFeed = getSocialAccountFeed(provider, oauthUserId, serviceName);
+			FeedBase additionalFeed = null;
+			if (linkedUserTopEntry != null) {
+				// 紐付け済みユーザの再登録 (仮登録、退会等)
+				// 既存ユーザと紐付けた場合、アカウントは{ソーシャルアカウント}@@{provider}でないため、
+				// 紐付け済みユーザのアカウントで登録する。ソーシャルアカウントエントリーは登録済み。
+				account = linkedUserTopEntry.title;
+			} else {
+				// 新規登録
+				account = OAuthUtil.getTaggingAccount(provider, oauthUserId);
+				additionalFeed = getSocialAccountFeed(provider, oauthUserId, serviceName);
+			}
 			if (logger.isDebugEnabled()) {
 				StringBuilder sb = new StringBuilder();
 				sb.append(LogUtil.getRequestInfoStr(requestInfo));
-				sb.append("[link] adduser by oauth start. social account=");
+				sb.append("[link] adduser by oauth start. account=");
 				sb.append(account);
 				sb.append(", nickname=");
 				sb.append(nickname);
 				logger.debug(sb.toString());
 			}
-			EntryBase userTopEntry = userBlogic.adduserByLink(account, nickname, 
+			EntryBase userTopEntry = userBlogic.adduserByLink(account, nickname,
 					additionalFeed, systemContext);
 			if (userTopEntry != null) {
 				uid = userBlogic.getUidByUri(userTopEntry.getMyUri());
@@ -155,7 +136,7 @@ public class OAuthBlogic {
 			if (logger.isDebugEnabled()) {
 				StringBuilder sb = new StringBuilder();
 				sb.append(LogUtil.getRequestInfoStr(requestInfo));
-				sb.append("[link] adduser by oauth end. social account=");
+				sb.append("[link] adduser by oauth end. account=");
 				sb.append(account);
 				sb.append(", uid=");
 				sb.append(uid);
@@ -167,6 +148,7 @@ public class OAuthBlogic {
 
 	/**
 	 * ログイン処理.
+	 * ２段階認証が必要なユーザの場合、セッションを仮認証状態にし、仮認証メッセージ(ステータス203)をレスポンスする。
 	 * @param req リクエスト
 	 * @param resp レスポンス
 	 * @param provider プロバイダ
@@ -198,6 +180,20 @@ public class OAuthBlogic {
 		// 認証情報をリクエストオブジェクトに紐付ける
 		RequestResponseManager reqRespManager = TaggingEnvUtil.getRequestResponseManager();
 		reqRespManager.afterAuthenticate(req, resp, auth);
+
+		// ２段階認証
+		AuthenticationManager authManager = TaggingEnvUtil.getAuthenticationManager();
+		boolean isTemporary = authManager.processTwoFactorAuthAfterCreateSession(req, auth);
+		if (isTemporary) {
+			// 仮認証の場合、Cookieにセッションをセットし、仮認証メッセージ(ステータス203)をレスポンスする。
+			// ログイン履歴は２段階認証完了時に出力される。
+			if (logger.isDebugEnabled()) {
+				logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
+						"[login] Two-factor authentication is required. uid=" + uid);
+			}
+			authManager.afterAutheticate(req, resp, auth);
+			return;
+		}
 
 		// ログイン処理
 		// loginメソッド内でログイン履歴が出力される。
@@ -276,7 +272,7 @@ public class OAuthBlogic {
 		FeedBase retFeed = MessageUtil.createMessageFeed(OAuthConst.MSG_DELETE_OAUTHID, serviceName);
 		TaggingServletUtil.doResponse(req, resp, retFeed, HttpStatus.SC_OK);
 	}
-	
+
 	/**
 	 * ユーザ登録時の追加登録エントリーリストを取得
 	 * @param provider OAuthプロバイダ名
@@ -292,26 +288,26 @@ public class OAuthBlogic {
 		parentEntry.setMyUri(socialAccountAliasParent);
 		entries.add(parentEntry);
 		String socialAccountUri = OAuthUtil.getSocialAccountUri(provider, oauthUserId);
-		String socialAccountAlias = OAuthUtil.getSocialAccountAlias(provider, 
+		String socialAccountAlias = OAuthUtil.getSocialAccountAlias(provider,
 				OAuthConst.MARK_UID);
 		EntryBase socialAccountEntry = TaggingEntryUtil.createEntry(serviceName);
 		socialAccountEntry.setMyUri(socialAccountUri);
 		socialAccountEntry.addAlternate(socialAccountAlias);
 		entries.add(socialAccountEntry);
-		
+
 		FeedBase retFeed = TaggingEntryUtil.createFeed(serviceName);
 		retFeed.entry = entries;
 		return retFeed;
 	}
-	
+
 	/**
 	 * OAuth設定が行われているかどうかチェック.
-	 * @param oauthProvider OAuthプロバイダ
+	 * @param provider OAuthプロバイダ名
 	 * @param serviceName サービス名
+	 * @throws InvalidServiceSettingException 設定がない場合
 	 */
-	private void checkSettings(OAuthProvider oauthProvider, String serviceName) 
+	private void checkSettings(String provider, String serviceName)
 	throws InvalidServiceSettingException {
-		String provider = oauthProvider.getProviderName();
 		String clientId = OAuthUtil.getClientId(provider, serviceName);
 		String clientSecret = OAuthUtil.getClientSecret(provider, serviceName);
 		String clientRedirectUri = OAuthUtil.getRedirectUri(provider, serviceName);
@@ -324,121 +320,98 @@ public class OAuthBlogic {
 			throw new InvalidServiceSettingException(e.getMessage());
 		}
 	}
-	
+
 	/**
 	 * ソーシャルアカウントとTaggingServiceアカウントの連携、ログイン.
+	 * vte.cxでOAuthプロバイダとトークン交換を行い、ユーザ識別情報を取得する。
+	 * stateは一度しか使用できない。
 	 * @param req リクエスト
 	 * @param resp レスポンス
-	 * @param provider OAuthプロバイダ名
-	 * @param feed ソーシャルアカウント・ニックネーム
+	 * @param oauthProvider OAuthプロバイダ
+	 * @param feed entryのsummaryに認可コード
 	 * @param state state
 	 */
 	void linkLogin(ReflexRequest req, ReflexResponse resp,
-			String provider, FeedBase feed, String state) 
+			OAuthProvider oauthProvider, FeedBase feed, String state)
 	throws IOException, TaggingException {
 		String serviceName = req.getServiceName();
+		RequestInfo requestInfo = req.getRequestInfo();
+		String provider = oauthProvider.getProviderName();
 		// APIKeyチェック
 		ProviderUtil.checkAPIKey(req);
-		// stateチェック
-		SystemContext systemContext = new SystemContext(serviceName, 
-				req.getRequestInfo(), req.getConnectionInfo());
-		checkStateProc(provider, state, systemContext);
+		// OAuth設定チェック
+		checkSettings(provider, serviceName);
 		// 入力チェック
 		CheckUtil.checkFeed(feed, false);
 		EntryBase entry = feed.entry.get(0);
-		String account = entry.title;
-		String nickname = entry.subtitle;
-		CheckUtil.checkNotNull(account, "social account");
+		String code = entry.summary;
+		CheckUtil.checkNotNull(code, "OAuth code");
+		// stateチェック。使用済みとして削除する。
+		SystemContext systemContext = new SystemContext(serviceName,
+				requestInfo, req.getConnectionInfo());
+		String codeVerifier = OAuthUtil.consumeSecret(systemContext, provider, state);
 
-		OAuthInfo oauthInfo = new OAuthInfo(account, null, nickname);
+		// 認可コードをアクセストークンに交換し、ユーザ識別情報を取得
+		OAuthInfo oauthInfo = oauthProvider.getOAuthInfo(code, codeVerifier, serviceName,
+				requestInfo);
 
 		// TaggingServiceユーザとの紐付け
 		String uid = link(req, resp, provider, oauthInfo, systemContext);
 		// ログイン
 		login(req, resp, provider, uid, systemContext);
 	}
-	
+
 	/**
 	 * stateを生成し、キャッシュに登録する.
+	 * PKCEのcode_verifierも生成し、キャッシュに登録する。
 	 * @param req リクエスト
 	 * @param resp レスポンス
-	 * @param provider OAuthプロバイダ名
+	 * @param oauthProvider OAuthプロバイダ
 	 * @return state.
-	 *         Feedのtitleにstate、subtitleにcliend_id、link rel="self"のhrefにredirect_uriをセット
+	 *         Feedのtitleにstate、subtitleにcliend_id、link rel="self"のhrefにredirect_uri、
+	 *         link rel="alternate"のhrefに認可リクエストURLをセット
 	 */
-	FeedBase createState(ReflexRequest req, ReflexResponse resp, String provider) 
+	FeedBase createState(ReflexRequest req, ReflexResponse resp, OAuthProvider oauthProvider)
 	throws IOException, TaggingException {
 		String serviceName = req.getServiceName();
 		RequestInfo requestInfo = req.getRequestInfo();
+		String provider = oauthProvider.getProviderName();
 		// APIKeyチェック
 		ProviderUtil.checkAPIKey(req);
+		// OAuth設定チェック
+		checkSettings(provider, serviceName);
 		// stateを生成しキャッシュに登録
-		SystemContext systemContext = new SystemContext(serviceName, 
+		SystemContext systemContext = new SystemContext(serviceName,
 				requestInfo, req.getConnectionInfo());
 		String state = OAuthUtil.createSecret(provider, systemContext);
-		return createReturnState(provider, state, false, serviceName, requestInfo);
+		// PKCE code_verifierを生成しキャッシュに登録
+		String codeVerifier = OAuthUtil.createCodeVerifier(provider, state, systemContext);
+		String codeChallenge = OAuthUtil.getCodeChallenge(codeVerifier);
+		// 認可リクエストURL
+		String authorizationUrl = oauthProvider.getAuthorizationUrl(state, codeChallenge,
+				serviceName);
+
+		FeedBase retFeed = createReturnState(provider, state, serviceName, requestInfo);
+		Link authorizationLink = new Link();
+		authorizationLink._$rel = Link.REL_ALTERNATE;
+		authorizationLink._$href = authorizationUrl;
+		retFeed.link.add(authorizationLink);
+		return retFeed;
 	}
-	
+
 	/**
-	 * stateが正しいかどうかチェック
-	 * @param req リクエスト
-	 * @param resp レスポンス
+	 * createStateの戻り値を生成.
 	 * @param provider OAuthプロバイダ名
 	 * @param state state
-	 * @return stateが正しい場合以下を戻す。
-	 *         Feedのtitleにstate、subtitleにcliend_id、rightsにclient_secret、link rel="self"のhrefにredirect_uriをセット
-	 * @throws AuthenticationException stateが不正な場合
-	 */
-	FeedBase checkState(ReflexRequest req, ReflexResponse resp, String provider,
-			String state) 
-	throws IOException, TaggingException {
-		String serviceName = req.getServiceName();
-		RequestInfo requestInfo = req.getRequestInfo();
-		// APIKeyチェック
-		ProviderUtil.checkAPIKey(req);
-		// stateチェック
-		SystemContext systemContext = new SystemContext(serviceName, 
-				req.getRequestInfo(), req.getConnectionInfo());
-		checkStateProc(provider, state, systemContext);
-		return createReturnState(provider, state, true, serviceName, requestInfo);
-	}
-	
-	/**
-	 * stateが正しいかどうかチェック.
-	 * @param provider OAuthプロバイダ名
-	 * @param state state
-	 * @param systemContext SystemContext
-	 * @throws AuthenticationException stateが不正な場合
-	 */
-	private void checkStateProc(String provider, String state, SystemContext systemContext) 
-	throws IOException, TaggingException {
-		String serviceName = systemContext.getServiceName();
-		String retServiceName = OAuthUtil.getServiceNameBySecret(systemContext, 
-				provider, state);
-		if (!serviceName.equals(retServiceName)) {
-			AuthenticationException ae = new AuthenticationException("Invalid state.");
-			ae.setSubMessage("Invalid state.");
-			throw ae;
-		}
-	}
-	
-	/**
-	 * createState、checkStateの戻り値を生成.
-	 * @param provider OAuthプロバイダ名
-	 * @param state state
-	 * @param setClientSecret client_secretを戻す場合true
 	 * @param serviceName サービス名
 	 * @param requestInfo リクエスト情報
-	 * @return createState、checkStateの戻り値
+	 * @return createStateの戻り値
 	 */
-	private FeedBase createReturnState(String provider, String state, 
-			boolean setClientSecret, String serviceName, RequestInfo requestInfo) {
+	private FeedBase createReturnState(String provider, String state,
+			String serviceName, RequestInfo requestInfo) {
 		FeedBase retFeed = TaggingEntryUtil.createFeed(serviceName);
 		retFeed.title = state;
 		retFeed.subtitle = OAuthUtil.getClientId(provider, serviceName);
-		if (setClientSecret) {
-			retFeed.rights = OAuthUtil.getClientSecret(provider, serviceName);
-		}
 		Link link = new Link();
 		link._$rel = Link.REL_SELF;
 		link._$href = OAuthUtil.getRedirectUri(provider, serviceName);
@@ -447,9 +420,7 @@ public class OAuthBlogic {
 		if (logger.isDebugEnabled()) {
 			StringBuilder sb = new StringBuilder();
 			sb.append(LogUtil.getRequestInfoStr(requestInfo));
-			sb.append("[createState] state=");
-			sb.append(retFeed.title);
-			sb.append(", client_id=");
+			sb.append("[createReturnState] client_id=");
 			sb.append(retFeed.subtitle);
 			sb.append(", redirect_uri=");
 			sb.append(link._$href);
@@ -457,5 +428,5 @@ public class OAuthBlogic {
 		}
 		return retFeed;
 	}
-	
+
 }
