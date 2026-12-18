@@ -40,6 +40,12 @@ public class UserUtil {
 	private static final String REGEX_ACCOUNTCHK = "[^A-Za-z0-9\\-_@\\$\\.]";
 	/** アカウント使用不可文字の置き換え文字 */
 	private static final String ACCOUNTCHK_CHANGECHAR = "";
+
+	/**
+	 * ソーシャルログインのアカウントを表す文字列.
+	 * ソーシャルログインのアカウントは`{ソーシャルアカウント}@@{provider}`の形式とする。
+	 */
+	public static final String SOCIAL_ACCOUNT_MARK = "@@";
 	
 	/**
 	 * リクエストからWSSE情報を取得.
@@ -77,16 +83,26 @@ public class UserUtil {
 	/**
 	 * メールアドレスをアカウントに変換します。
 	 * <p>
-	 * 1. 大文字を小文字にします。
-	 * 2. アカウント使用可能文字以外を空文字にします。
+	 * 1. アカウント使用可能文字以外を空文字にします。
+	 * 2. 大文字を小文字にします。
+	 * 3. アカウントの@以前について、"."を空文字にします。
+	 * </p>
+	 * <p>
+	 * ソーシャルログインのアカウント({@link #SOCIAL_ACCOUNT_MARK}を含むもの)は、1のみ行います。
+	 * (2、3は行いません)
 	 * </p>
 	 */
 	public static String editAccount(String username) {
 		String account = null;
 		if (username != null) {
-			account = username.toLowerCase(Locale.ENGLISH);
-			account = account.replaceAll(REGEX_ACCOUNTCHK, ACCOUNTCHK_CHANGECHAR);
-			
+			account = username.replaceAll(REGEX_ACCOUNTCHK, ACCOUNTCHK_CHANGECHAR);
+			// ソーシャルログインのアカウントは、OAuthプロバイダのユーザ識別子をそのまま保持するため、
+			// 小文字への変換と"."の除去を行わない。(例: LINEのユーザIDは`U`から始まる)
+			if (isSocialAccount(account)) {
+				return account;
+			}
+			account = account.toLowerCase(Locale.ENGLISH);
+
 			// アカウントの@以前について、"."を空文字にする。
 			int idx = account.indexOf("@");
 			if (idx > 0) {
@@ -97,6 +113,19 @@ public class UserUtil {
 			}
 		}
 		return account;
+	}
+
+	/**
+	 * ソーシャルログインのアカウントかどうか.
+	 * <p>
+	 * {@link #SOCIAL_ACCOUNT_MARK}を含む場合、ソーシャルログインのアカウントとみなします。
+	 * ソーシャルログイン以外のユーザ登録・アカウント変更では、この形式のアカウントは使用できません。
+	 * </p>
+	 * @param account アカウント
+	 * @return ソーシャルログインのアカウントの場合true
+	 */
+	public static boolean isSocialAccount(String account) {
+		return account != null && account.contains(SOCIAL_ACCOUNT_MARK);
 	}
 
 	/**

@@ -1165,6 +1165,13 @@ public class UserManagerDefault implements UserManager {
 			if (account == null || account.length() == 0) {
 				throw new IllegalParameterException("Please specify characters that can be used in the email. email = " + email);
 			}
+			// ソーシャルログインのアカウント形式(@@を含む)は、ユーザ登録・アカウント変更では使用不可。
+			// (ソーシャルログインのユーザ登録時に、既存ユーザを引き継いだり、登録済みエラーになったりすることを防ぐため)
+			if ((UserAuthType.ADDUSER == userAuthType || UserAuthType.CHANGEACCOUNT == userAuthType) &&
+					UserUtil.isSocialAccount(account)) {
+				throw new IllegalParameterException("The account cannot contain '" +
+						UserUtil.SOCIAL_ACCOUNT_MARK + "'. " + account);
+			}
 			if (isNotEmail) {
 				if (createdPass) {
 					// ユーザ登録でアカウントがメールアドレスでなく、パスワード指定が無い場合はエラー
