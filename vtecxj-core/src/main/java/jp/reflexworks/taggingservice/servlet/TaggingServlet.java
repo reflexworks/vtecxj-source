@@ -311,6 +311,15 @@ public class TaggingServlet extends ReflexServletBase {
 				UserBlogic userBlogic = new UserBlogic();
 				retObj = userBlogic.getTotp(req, reflexContext);
 
+			} else if (param.getOption(RequestParam.PARAM_GETPASSKEYS) != null) {
+				// Passkey一覧取得
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_getpasskeys");
+				}
+				UserBlogic userBlogic = new UserBlogic();
+				retObj = userBlogic.getPasskeys(param.getOption(RequestParam.PARAM_GETPASSKEYS),
+						reflexContext);
+
 			} else if (param.getOption(RequestParam.PARAM_GROUP) != null) {
 				// 参加グループリストを返す
 				if (logger.isInfoEnabled()) {
@@ -659,6 +668,35 @@ public class TaggingServlet extends ReflexServletBase {
 				UserBlogic userBlogic = new UserBlogic();
 				retObj = userBlogic.createTotp(req, reflexContext);
 
+			} else if (param.getOption(RequestParam.PARAM_PASSKEYVERIFYCODE) != null) {
+				// Passkey登録の確認コードメール送信
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_passkeyverifycode");
+				}
+				FeedBase feed = req.getFeed();
+				UserBlogic userBlogic = new UserBlogic();
+				userBlogic.sendPasskeyVerifyCode(feed, reflexContext);
+				retObj = createMessageFeed(msgManager.getMsgPasskeyVerifyCode(serviceName), serviceName);
+
+			} else if (param.getOption(RequestParam.PARAM_PASSKEYREGISTEROPTIONS) != null) {
+				// Passkey登録オプション取得
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_passkeyregisteroptions");
+				}
+				FeedBase feed = req.getFeed();
+				UserBlogic userBlogic = new UserBlogic();
+				retObj = userBlogic.getPasskeyRegisterOptions(feed, reflexContext);
+
+			} else if (param.getOption(RequestParam.PARAM_CREATEPASSKEY) != null) {
+				// Passkey登録
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_createpasskey");
+				}
+				FeedBase feed = req.getFeed();
+				UserBlogic userBlogic = new UserBlogic();
+				retObj = userBlogic.createPasskey(feed, reflexContext);
+				status = HttpStatus.SC_CREATED;
+
 			} else if (param.getOption(RequestParam.PARAM_CREATESESSION) != null) {
 				// セッション生成
 				if (logger.isInfoEnabled()) {
@@ -771,6 +809,26 @@ public class TaggingServlet extends ReflexServletBase {
 				UserBlogic userBlogic = new UserBlogic();
 				userBlogic.verifyChangeaccount(verifyCode, reflexContext);
 				retObj = createMessageFeed(msgManager.getMsgChangeaccountVerify(serviceName), serviceName);
+
+			} else if (param.getOption(RequestParam.PARAM_CHANGEEMAIL) != null) {
+				// メールアドレス登録更新のための確認コードメール送信
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_changeemail");
+				}
+				FeedBase feed = req.getFeed();
+				UserBlogic userBlogic = new UserBlogic();
+				userBlogic.changeemail(feed, reflexContext);
+				retObj = createMessageFeed(msgManager.getMsgChangeemail(serviceName), serviceName);
+
+			} else if (param.getOption(RequestParam.PARAM_CHANGEEMAIL_VERIFY) != null) {
+				// メールアドレス登録更新
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_changeemail_verify");
+				}
+				String verifyCode = param.getOption(RequestParam.PARAM_CHANGEEMAIL_VERIFY);
+				UserBlogic userBlogic = new UserBlogic();
+				userBlogic.verifyChangeemail(verifyCode, reflexContext);
+				retObj = createMessageFeed(msgManager.getMsgChangeemailVerify(serviceName), serviceName);
 
 			} else if (param.getOption(RequestParam.PARAM_ACCESSKEY) != null) {
 				// アクセスキー更新
@@ -1469,6 +1527,16 @@ public class TaggingServlet extends ReflexServletBase {
 				UserBlogic userBlogic = new UserBlogic();
 				retObj = userBlogic.deleteTotp(param.getOption(RequestParam.PARAM_DELETETOTP),
 						req, reflexContext);
+
+			} else if (param.getOption(RequestParam.PARAM_DELETEPASSKEY) != null) {
+				// Passkey削除
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) + "_deletepasskey");
+				}
+				UserBlogic userBlogic = new UserBlogic();
+				userBlogic.deletePasskey(param.getOption(RequestParam.PARAM_DELETEPASSKEY),
+						param.getOption(RequestParam.PARAM_ACCOUNT), reflexContext);
+				retObj = createMessageFeed(msgManager.getMsgDeletePasskey(serviceName), serviceName);
 
 			} else if (param.getOption(RequestParam.PARAM_DELETEGROUPADMIN) != null) {
 				// グループ管理削除

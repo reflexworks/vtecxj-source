@@ -206,6 +206,34 @@ public interface MessageManager extends ReflexPlugin {
 	public String getMsgChangeaccountVerify(String serviceName);
 
 	/**
+	 * メールアドレス登録更新のためのメール送信のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgChangeemail(String serviceName);
+
+	/**
+	 * メールアドレス登録更新完了のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgChangeemailVerify(String serviceName);
+
+	/**
+	 * Passkey登録の確認コードメール送信のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgPasskeyVerifyCode(String serviceName);
+
+	/**
+	 * Passkey削除完了のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgDeletePasskey(String serviceName);
+
+	/**
 	 * 既存ユーザとソーシャルログインユーザの紐付けリクエストのメッセージを取得.
 	 * 確認コードのメール送信完了
 	 * @param serviceName サービス名

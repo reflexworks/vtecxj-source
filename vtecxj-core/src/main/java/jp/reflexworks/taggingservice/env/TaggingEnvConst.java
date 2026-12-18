@@ -164,6 +164,8 @@ public interface TaggingEnvConst extends ReflexEnvConst {
 	public static final String PLUGIN_RDBMANAGER = "_plugin.rdbmanager";
 	/** OAuth管理プラグインクラス名 */
 	public static final String PLUGIN_OAUTHMANAGER = "_plugin.oauthmanager";
+	/** Passkey管理プラグインクラス名 */
+	public static final String PLUGIN_PASSKEYMANAGER = "_plugin.passkeymanager";
 	/** シークレット管理プラグインクラス名 */
 	public static final String PLUGIN_SECRETMANAGER = "_plugin.secretmanager";
 	/** 決済管理プラグインクラス名 */

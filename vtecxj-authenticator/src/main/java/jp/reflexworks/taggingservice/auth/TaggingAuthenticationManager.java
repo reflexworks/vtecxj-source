@@ -589,6 +589,44 @@ public class TaggingAuthenticationManager extends AuthenticationManagerDefault {
 	}
 
 	/**
+	 * ソーシャルログイン等、パスワード以外の方法でセッションを生成した後の２段階認証処理.
+	 * ２段階認証が必要なユーザ(TOTP登録済みで、信頼できる端末でない)の場合、セッションを仮認証状態にする。
+	 * ２段階認証が不要な場合、信頼できる端末のCookie有効期限更新のための情報を認証情報に設定する。
+	 * @param reflexReq リクエスト
+	 * @param pAuth セッション生成後の認証情報
+	 * @return ２段階認証が必要(仮認証状態)の場合true
+	 */
+	@Override
+	public boolean processTwoFactorAuthAfterCreateSession(ReflexRequest reflexReq,
+			ReflexAuthentication pAuth)
+	throws IOException, TaggingException {
+		if (!(reflexReq instanceof TaggingRequest) || !(pAuth instanceof TaggingAuthentication)) {
+			// 本クラスで生成したリクエスト・認証情報でない場合は処理できないためエラー
+			AuthenticationException ae = new AuthenticationException();
+			ae.setSubMessage("[processTwoFactorAuthAfterCreateSession] Unsupported request or authentication class.");
+			throw ae;
+		}
+		TaggingRequest req = (TaggingRequest)reflexReq;
+		TaggingAuthentication auth = (TaggingAuthentication)pAuth;
+		RequestInfo requestInfo = req.getRequestInfo();
+		ConnectionInfo connectionInfo = req.getConnectionInfo();
+		SystemContext systemContext = new SystemContext(req.getServiceName(),
+				requestInfo, connectionInfo);
+		TaggingUserManager userManager = new TaggingUserManager();
+		SessionBlogic sessionBlogic = new SessionBlogic();
+
+		boolean isTwoFactorAuth = isTwoFactorAuth(req, auth.getUid(), systemContext, userManager);
+		if (isTwoFactorAuth) {
+			// ２段階認証が必要な場合、セッションに仮認証フラグを立てる。
+			setSessionTempAuth(auth, requestInfo, connectionInfo, sessionBlogic);
+		} else {
+			// 信頼できる端末の場合、Cookieの有効期限を更新する。→ここではできないので、情報をauthに入れて引き継ぐ。
+			setTdidToAuth(false, req, auth, requestInfo, connectionInfo, userManager);
+		}
+		return isTwoFactorAuth;
+	}
+
+	/**
 	 * ２段階認証対象かどうか
 	 * @param req リクエスト
 	 * @param uid UID

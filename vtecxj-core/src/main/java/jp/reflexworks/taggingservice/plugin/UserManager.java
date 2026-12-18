@@ -209,6 +209,24 @@ public interface UserManager extends ReflexPlugin {
 	throws IOException, TaggingException;
 
 	/**
+	 * メールアドレス登録更新のための確認コードメール送信.
+	 * アカウントは変更せず、メールアドレス(contributor.email)のみ登録・更新する。
+	 * @param feed メールアドレス登録更新情報
+	 * @param reflexContext ReflexContext
+	 */
+	public void changeemail(FeedBase feed, ReflexContext reflexContext)
+	throws IOException, TaggingException;
+
+	/**
+	 * メールアドレス登録更新.
+	 * @param verifyCode 確認コード
+	 * @param reflexContext ReflexContext
+	 * @return 更新後のユーザトップエントリー
+	 */
+	public EntryBase verifyChangeemail(String verifyCode, ReflexContext reflexContext)
+	throws IOException, TaggingException;
+
+	/**
 	 * アクセストークンを取得.
 	 * @param reflexContext ReflexContext
 	 * @return アクセストークン

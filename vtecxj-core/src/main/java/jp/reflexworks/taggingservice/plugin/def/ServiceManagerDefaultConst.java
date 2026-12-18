@@ -54,7 +54,8 @@ public interface ServiceManagerDefaultConst {
 		{"54", "/_oauth/google"},
 		{"55", "/_oauth/twitter"},
 		{"56", "/_oauth/yahoo"},
-		{"57", "/_oauth/line"}
+		{"57", "/_oauth/line"},
+		{"61", "/_passkey"}
 	};
 	
 	/**

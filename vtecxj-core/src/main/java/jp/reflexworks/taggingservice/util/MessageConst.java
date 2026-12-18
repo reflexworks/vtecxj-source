@@ -29,6 +29,8 @@ public interface MessageConst {
 	public static final String MSG_CHANGEPASS = "Your password has been changed.";
 	public static final String MSG_CHANGEPASS_BYADMIN = "The password has been changed.";
 	public static final String MSG_CHANGEACCOUNT_VERIFY = "Your account has been changed.";
+	public static final String MSG_CHANGEEMAIL_VERIFY = "Your email address has been changed.";
+	public static final String MSG_DELETE_PASSKEY = "The passkey has been deleted.";
 	public static final String MSG_CANCELUSER = "You cancelled the account.";
 	public static final String MSG_SENDEMAIL = "An email has been sent.";
 	public static final String MSG_LOGIN = "Logged in.";

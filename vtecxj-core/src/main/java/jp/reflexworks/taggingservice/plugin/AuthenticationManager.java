@@ -131,4 +131,19 @@ public interface AuthenticationManager extends ReflexPlugin {
 	public String createSession(ReflexRequest req, ReflexResponse resp)
 	throws IOException, TaggingException;
 
+	/**
+	 * ソーシャルログイン等、パスワード以外の方法でセッションを生成した後の２段階認証処理.
+	 * ２段階認証が必要なユーザの場合、セッションを仮認証状態にする。
+	 * 仮認証状態の認証情報は afterAutheticate で仮認証メッセージ(ステータス203)をレスポンスする。
+	 * 既定の実装は２段階認証を行わない。
+	 * @param req リクエスト
+	 * @param auth セッション生成後の認証情報
+	 * @return ２段階認証が必要(仮認証状態)の場合true
+	 */
+	public default boolean processTwoFactorAuthAfterCreateSession(ReflexRequest req,
+			ReflexAuthentication auth)
+	throws IOException, TaggingException {
+		return false;
+	}
+
 }

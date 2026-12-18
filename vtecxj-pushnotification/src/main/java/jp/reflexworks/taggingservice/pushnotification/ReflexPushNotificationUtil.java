@@ -3,8 +3,6 @@ package jp.reflexworks.taggingservice.pushnotification;
 import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.commons.lang3.StringUtils;
-
 import jp.reflexworks.atom.entry.Category;
 import jp.reflexworks.atom.entry.EntryBase;
 import jp.reflexworks.taggingservice.api.ReflexStatic;
@@ -29,7 +27,7 @@ public class ReflexPushNotificationUtil {
 		}
 		Map<String, String> map = new HashMap<>();
 		for (Category category : entry.category) {
-			if (!StringUtils.isBlank(category._$scheme) && !StringUtils.isBlank(category._$label)) {
+			if (!isBlankOrWhitespace(category._$scheme) && !isBlankOrWhitespace(category._$label)) {
 				map.put(category._$scheme, category._$label);
 			}
 		}
@@ -37,6 +35,16 @@ public class ReflexPushNotificationUtil {
 			return map;
 		}
 		return null;
+	}
+
+	/**
+	 * 文字列がnull、空文字、または空白文字(Character.isWhitespace)のみかどうか.
+	 * (旧 commons-lang3 StringUtils.isBlank と同じ判定)
+	 * @param str 文字列
+	 * @return null、空文字、または空白文字のみの場合true
+	 */
+	private static boolean isBlankOrWhitespace(String str) {
+		return str == null || str.isBlank();
 	}
 
 	/**

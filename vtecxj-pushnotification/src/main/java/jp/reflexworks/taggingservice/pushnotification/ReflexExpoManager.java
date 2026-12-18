@@ -1,21 +1,20 @@
 package jp.reflexworks.taggingservice.pushnotification;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import io.github.jav.exposerversdk.ExpoPushMessage;
-import io.github.jav.exposerversdk.ExpoPushMessageTicketPair;
-import io.github.jav.exposerversdk.ExpoPushTicket;
-import io.github.jav.exposerversdk.PushClient;
-import io.github.jav.exposerversdk.PushClientException;
 import jp.reflexworks.atom.entry.EntryBase;
 import jp.reflexworks.taggingservice.api.ReflexAuthentication;
 import jp.reflexworks.taggingservice.api.ReflexContext;
@@ -23,10 +22,13 @@ import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.util.LogUtil;
+import jp.sourceforge.reflex.util.FileUtil;
+import jp.sourceforge.reflex.util.Requester;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
  * Expo server へプッシュ通知を実現する。
+ * Expo Push API (https://exp.host/--/api/v2/push/send) を直接呼び出す。
  */
 public class ReflexExpoManager {
 
@@ -44,7 +46,7 @@ public class ReflexExpoManager {
 	 * @param expoPushInfos 送信先Expoトークン等情報リスト
 	 * @param reflexContext ReflexContext
 	 */
-	void pushExpo(EntryBase entry, 
+	void pushExpo(EntryBase entry,
 			List<ReflexPushNotificationInfo> expoPushInfos, ReflexContext reflexContext)
 	throws IOException, TaggingException {
 		String serviceName = reflexContext.getServiceName();
@@ -59,112 +61,60 @@ public class ReflexExpoManager {
 		int totalOkSize = 0;
 		int totalErrorSize = 0;
 		int totalCnt = 0;
-		StringBuilder errorTicketMessagesBuffer = new StringBuilder();;
+		StringBuilder errorTicketMessagesBuffer = new StringBuilder();
 		List<Exception> exceptionList = new ArrayList<>();
 
 		boolean isAccessLog = ReflexPushNotificationUtil.isEnableAccessLog();
 		boolean isDebugLog = ReflexPushNotificationUtil.isDebugLog(serviceName);
 		String fromInfo = getFromInfo(entry, expoPushInfos, auth);
-		try {
-			Map<String, Object> data = new HashMap<>();
-			if (!StringUtils.isBlank(dataMessage) || dataMap != null) {
-				if (!StringUtils.isBlank(dataMessage)) {
-					data.put(ReflexPushNotificationConst.MESSAGE, dataMessage);
-				}
-				if (dataMap != null) {
-					data.putAll(dataMap);
-				}
-			}
+		int timeoutMillis = getExpoPushTimeoutMillis();
 
-			for (ReflexPushNotificationInfo expoPushInfo : expoPushInfos) {
-				ExpoPushMessage expoPushMessage = new ExpoPushMessage();
-				expoPushMessage.getTo().addAll(expoPushInfo.pushTokens);
-				if (!StringUtils.isBlank(title)) {
-					expoPushMessage.setTitle(title);
-				}
-				if (!StringUtils.isBlank(subtitle)) {
-					expoPushMessage.setSubtitle(subtitle);
-				}
-				if (!StringUtils.isBlank(body)) {
-					expoPushMessage.setBody(body);
-				}
-				expoPushMessage.setBadge(expoPushInfo.badge);
-				if (!data.isEmpty()) {
-					expoPushMessage.setData(data);
-				}
-				List<ExpoPushMessage> expoPushMessages = new ArrayList<>();
-				expoPushMessages.add(expoPushMessage);
+		Map<String, Object> data = new HashMap<>();
+		if (!StringUtils.isBlank(dataMessage)) {
+			data.put(ReflexPushNotificationConst.MESSAGE, dataMessage);
+		}
+		if (dataMap != null) {
+			data.putAll(dataMap);
+		}
 
-				PushClient client = new PushClient();
-				// Pushメッセージが大きい場合、サイズごとにchunkに分ける。(中のListがchunk)
-				List<List<ExpoPushMessage>> chunks = client.chunkPushNotifications(expoPushMessages);
-	
-				List<CompletableFuture<List<ExpoPushTicket>>> messageRepliesFutures = new ArrayList<>();
-	
-				for (List<ExpoPushMessage> chunk : chunks) {
-					messageRepliesFutures.add(client.sendPushNotificationsAsync(chunk));
-				}
-	
-				// Wait for each completable future to finish
-				List<ExpoPushTicket> allTickets = new ArrayList<>();
-				List<ExpoPushMessage> allExpoPushMessages = new ArrayList<>();
-				for (CompletableFuture<List<ExpoPushTicket>> messageReplyFuture : messageRepliesFutures) {
-					try {
-						for (ExpoPushTicket ticket : messageReplyFuture.get()) {
-							allTickets.add(ticket);
-							allExpoPushMessages.add(expoPushMessage);
-						}
-					} catch (InterruptedException e) {
-						if (logger.isDebugEnabled()) {
-							logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
-									"[pushExpo] InterruptedException: " + e.getMessage(), e);
-						}
-						exceptionList.add(e);
-					} catch (ExecutionException e) {
-						if (logger.isDebugEnabled()) {
-							logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
-									"[pushExpo] ExecutionException: " + e.getMessage(), e);
-						}
-						exceptionList.add(e);
+		for (ReflexPushNotificationInfo expoPushInfo : expoPushInfos) {
+			// 送信先が多い場合、送信先数の上限ごとにリクエストを分ける。
+			for (List<String> chunk : chunkPushTokens(expoPushInfo.pushTokens)) {
+				String requestBody = createRequestJson(chunk, title, subtitle, body,
+						expoPushInfo.badge, data);
+				List<JSONObject> tickets = null;
+				try {
+					tickets = sendPushNotifications(requestBody, timeoutMillis);
+				} catch (IOException | JSONException e) {
+					// 1リクエストの失敗で処理全体を止めず、ログ出力して次の送信を行う。
+					if (logger.isDebugEnabled()) {
+						logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
+								"[pushExpo] " + e.getClass().getSimpleName() + ": " +
+								e.getMessage(), e);
 					}
-				}
-	
-				// 結果の取得  
-				List<ExpoPushMessageTicketPair<ExpoPushMessage>> zippedMessagesTickets =
-						client.zipMessagesTickets(allExpoPushMessages, allTickets);
-				int cnt = zippedMessagesTickets.size();
-				totalCnt += cnt;
-				
-				// Push通知成功
-				List<ExpoPushMessageTicketPair<ExpoPushMessage>> okTicketMessages =
-						client.filterAllSuccessfulMessages(zippedMessagesTickets);
-				int okSize = 0;
-				if (okTicketMessages != null) {
-					okSize = okTicketMessages.size();
-					totalOkSize += okSize;
+					exceptionList.add(e);
+					continue;
 				}
 
-				// Push通知失敗
-				List<ExpoPushMessageTicketPair<ExpoPushMessage>> errorTicketMessages =
-						client.filterAllMessagesWithError(zippedMessagesTickets);
-				int errorSize = 0;
-				if (errorTicketMessages != null && !errorTicketMessages.isEmpty()) {
-					errorSize = errorTicketMessages.size();
-					totalErrorSize += errorSize;
-					StringBuilder err = new StringBuilder();
-					err.append("[ErrorTicket] ");
-					boolean isFirst = true;
-					for (ExpoPushMessageTicketPair<ExpoPushMessage> errorTicketPair : errorTicketMessages) {
+				totalCnt += tickets.size();
+
+				StringBuilder err = new StringBuilder();
+				boolean isFirst = true;
+				for (JSONObject ticket : tickets) {
+					String status = ticket.optString("status", null);
+					if (ReflexPushNotificationConst.EXPO_TICKET_STATUS_OK.equals(status)) {
+						// Push通知成功
+						totalOkSize++;
+					} else if (ReflexPushNotificationConst.EXPO_TICKET_STATUS_ERROR.equals(status)) {
+						// Push通知失敗
+						totalErrorSize++;
 						if (isFirst) {
 							isFirst = false;
+							err.append("[ErrorTicket] ");
 						} else {
 							err.append(", ");
 						}
-						StringBuilder tmp = new StringBuilder();
-						tmp.append(errorTicketPair.ticket.getDetails().getError());
-						tmp.append(":");
-						tmp.append(errorTicketPair.ticket.getMessage());
-						String ticketErrorMessage = tmp.toString();
+						String ticketErrorMessage = getTicketErrorMessage(ticket);
 						if (logger.isDebugEnabled()) {
 							logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
 									"[pushExpo] ticket Error. " + ticketErrorMessage);
@@ -172,55 +122,206 @@ public class ReflexExpoManager {
 						err.append(ticketErrorMessage);
 						err.append(" ");
 					}
-					errorTicketMessagesBuffer.append(err.toString());
+				}
+				errorTicketMessagesBuffer.append(err.toString());
+			}
+		}
+
+		StringBuilder sb = new StringBuilder();
+		sb.append("[Send] Number of successes: ");
+		sb.append(totalOkSize);
+
+		sb.append(", failures: ");
+		sb.append(totalErrorSize);
+		sb.append(" / ");
+		sb.append(totalCnt);
+		sb.append(", ");
+		sb.append(fromInfo);
+
+		String errorTicketMessagesString = errorTicketMessagesBuffer.toString();
+		if (!StringUtils.isBlank(errorTicketMessagesString)) {
+			sb.append(". ");
+			sb.append(errorTicketMessagesString);
+		}
+		if (isAccessLog) {
+			logger.debug(LogUtil.getRequestInfoStr(requestInfo) + "[pushExpo] " +
+					sb.toString());
+		}
+		if (isDebugLog) {
+			reflexContext.log(ReflexPushNotificationConst.DEBUGLOG_TITLE_EXPO,
+					ReflexPushNotificationConst.DEBUGLOG_SUBTITLE, sb.toString());
+			if (!exceptionList.isEmpty()) {
+				for (Throwable e : exceptionList) {
+					StringBuilder errLog = new StringBuilder();
+					errLog.append("[Error] ");
+					errLog.append(e.getMessage());
+					errLog.append(", ");
+					errLog.append(fromInfo);
+					reflexContext.log(ReflexPushNotificationConst.DEBUGLOG_TITLE_EXPO,
+							ReflexPushNotificationConst.DEBUGLOG_SUBTITLE_WARN, errLog.toString());
 				}
 			}
-			
-			StringBuilder sb = new StringBuilder();
-			sb.append("[Send] Number of successes: ");
-			sb.append(totalOkSize);
-
-			sb.append(", failures: ");
-			sb.append(totalErrorSize);
-			sb.append(" / ");
-			sb.append(totalCnt);
-			sb.append(", ");
-			sb.append(fromInfo);
-
-			String errorTicketMessagesString = errorTicketMessagesBuffer.toString();
-			if (!StringUtils.isBlank(errorTicketMessagesString)) {
-				sb.append(". ");
-				sb.append(errorTicketMessagesString);
-			}
-			if (isAccessLog) {
-				logger.debug(LogUtil.getRequestInfoStr(requestInfo) + "[pushExpo] " + 
-						sb.toString());
-			}
-			if (isDebugLog) {
-				reflexContext.log(ReflexPushNotificationConst.DEBUGLOG_TITLE_EXPO, 
-						ReflexPushNotificationConst.DEBUGLOG_SUBTITLE, sb.toString());
-				if (!exceptionList.isEmpty()) {
-					for (Throwable e : exceptionList) {
-						StringBuilder err = new StringBuilder();
-						err.append("[Error] ");
-						err.append(e.getMessage());
-						err.append(", ");
-						err.append(fromInfo);
-						reflexContext.log(ReflexPushNotificationConst.DEBUGLOG_TITLE_EXPO, 
-								ReflexPushNotificationConst.DEBUGLOG_SUBTITLE_WARN, err.toString());
-					}
-				}
-			}
-
-		} catch (PushClientException e) {
-			if (logger.isDebugEnabled()) {
-				logger.debug(LogUtil.getRequestInfoStr(requestInfo) +
-						"[pushExpo] PushClientException: " + e.getMessage());
-			}
-			throw new IOException(e);
 		}
 	}
-	
+
+	/**
+	 * Push通知トークンを、1リクエストあたりの最大送信先数ごとに分割する.
+	 * nullまたは空文字のトークンは除外する。
+	 * @param pushTokens Push通知トークンリスト
+	 * @return 分割したPush通知トークンリスト
+	 */
+	static List<List<String>> chunkPushTokens(List<String> pushTokens) {
+		List<List<String>> chunks = new ArrayList<>();
+		if (pushTokens == null) {
+			return chunks;
+		}
+		List<String> chunk = new ArrayList<>();
+		for (String pushToken : pushTokens) {
+			if (StringUtils.isBlank(pushToken)) {
+				continue;
+			}
+			chunk.add(pushToken);
+			if (chunk.size() >= ReflexPushNotificationConst.EXPO_PUSH_CHUNK_LIMIT) {
+				chunks.add(chunk);
+				chunk = new ArrayList<>();
+			}
+		}
+		if (!chunk.isEmpty()) {
+			chunks.add(chunk);
+		}
+		return chunks;
+	}
+
+	/**
+	 * Expo Push API のリクエストJSONを生成する.
+	 * 値が設定されていない項目は出力しない。
+	 * @param pushTokens 送信先Push通知トークンリスト
+	 * @param title Push通知タイトル
+	 * @param subtitle Push通知サブタイトル
+	 * @param body Push通知メッセージ本文
+	 * @param badge バッジ数
+	 * @param data dataに設定する値
+	 * @return リクエストJSON (メッセージの配列)
+	 */
+	static String createRequestJson(List<String> pushTokens, String title, String subtitle,
+			String body, Long badge, Map<String, Object> data) {
+		JSONObject message = new JSONObject();
+		message.put("to", new JSONArray(pushTokens));
+		if (!StringUtils.isBlank(title)) {
+			message.put("title", title);
+		}
+		if (!StringUtils.isBlank(subtitle)) {
+			message.put("subtitle", subtitle);
+		}
+		if (!StringUtils.isBlank(body)) {
+			message.put("body", body);
+		}
+		if (badge != null) {
+			message.put("badge", badge);
+		}
+		if (data != null && !data.isEmpty()) {
+			message.put("data", new JSONObject(data));
+		}
+		JSONArray messages = new JSONArray();
+		messages.put(message);
+		return messages.toString();
+	}
+
+	/**
+	 * Expo Push API へリクエストを送信し、チケットのリストを取得する.
+	 * @param requestBody リクエストJSON
+	 * @param timeoutMillis タイムアウト時間(ミリ秒)
+	 * @return チケットのリスト
+	 * @throws IOException 通信エラー、またはExpo Push APIがエラーを返した場合
+	 * @throws JSONException レスポンスがJSONでない場合
+	 */
+	private List<JSONObject> sendPushNotifications(String requestBody, int timeoutMillis)
+	throws IOException {
+		Map<String, String> headers = new HashMap<>();
+		headers.put("Content-Type", "application/json");
+		headers.put("Accept", "application/json");
+
+		Requester requester = new Requester();
+		HttpURLConnection http = requester.prepare(
+				ReflexPushNotificationConst.EXPO_PUSH_SEND_URL, "POST",
+				requestBody.getBytes(StandardCharsets.UTF_8), headers, timeoutMillis);
+		int status = http.getResponseCode();
+		String response = null;
+		try (InputStream in = status < 400 ? http.getInputStream() : http.getErrorStream()) {
+			if (in != null) {
+				response = FileUtil.readString(in, StandardCharsets.UTF_8.name());
+			}
+		}
+		return parseTickets(status, response);
+	}
+
+	/**
+	 * Expo Push API のレスポンスからチケットのリストを取得する.
+	 * @param status HTTPステータス
+	 * @param response レスポンスJSON
+	 * @return チケットのリスト
+	 * @throws IOException Expo Push APIがエラーを返した場合
+	 * @throws JSONException レスポンスがJSONでない場合
+	 */
+	static List<JSONObject> parseTickets(int status, String response)
+	throws IOException {
+		if (StringUtils.isBlank(response)) {
+			throw new IOException("Expo push response is empty. status=" + status);
+		}
+		JSONObject json = new JSONObject(response);
+		// リクエスト全体のエラー
+		JSONArray errors = json.optJSONArray("errors");
+		if (errors != null) {
+			throw new IOException("Expo push request failed. status=" + status +
+					", errors=" + errors.toString());
+		}
+		JSONArray dataArray = json.optJSONArray("data");
+		if (dataArray == null) {
+			if (status >= 400) {
+				throw new IOException("Expo push request failed. status=" + status +
+						", response=" + response);
+			}
+			return new ArrayList<>();
+		}
+		List<JSONObject> tickets = new ArrayList<>();
+		for (int i = 0; i < dataArray.length(); i++) {
+			JSONObject ticket = dataArray.optJSONObject(i);
+			if (ticket != null) {
+				tickets.add(ticket);
+			}
+		}
+		return tickets;
+	}
+
+	/**
+	 * エラーチケットのメッセージを取得する. (ログ用)
+	 * 形式は「{details.error}:{message}」
+	 * @param ticket チケット
+	 * @return エラーメッセージ
+	 */
+	static String getTicketErrorMessage(JSONObject ticket) {
+		String error = null;
+		JSONObject details = ticket.optJSONObject("details");
+		if (details != null) {
+			error = details.optString("error", null);
+		}
+		StringBuilder sb = new StringBuilder();
+		sb.append(error);
+		sb.append(":");
+		sb.append(ticket.optString("message", null));
+		return sb.toString();
+	}
+
+	/**
+	 * Expo Push通知リクエストのタイムアウト時間(ミリ秒)を取得.
+	 * @return Expo Push通知リクエストのタイムアウト時間(ミリ秒)
+	 */
+	private int getExpoPushTimeoutMillis() {
+		return TaggingEnvUtil.getSystemPropInt(
+				ReflexPushNotificationConst.EXPO_PUSH_TIMEOUT_MILLIS,
+				ReflexPushNotificationConst.EXPO_PUSH_TIMEOUT_MILLIS_DEFAULT);
+	}
+
 	/**
 	 * 送信情報を文字列化する。(ログ用)
 	 * myUid、expoUids、通知メッセージを文字列にする。

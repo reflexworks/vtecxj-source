@@ -13,11 +13,15 @@ public interface OAuthConst {
 	public static final String OAUTH_CREATESECRET_RETRY_COUNT = "_oauth.createsecret.retry.count";
 	/** プロパティ : プロバイダへのリクエストタイムアウト(ミリ秒) */
 	public static final String OAUTH_REQUEST_TIMEOUT_MILLIS = "_oauth.request.timeout.millis";
+	/** プロパティ : stateの有効期限(秒) */
+	public static final String OAUTH_STATE_EXPIRE_SEC = "_oauth.state.expire.sec";
 
 	/** プロパティデフォルト値 : secret発行リトライ総数 */
 	public static final int OAUTH_CREATESECRET_RETRY_COUNT_DEFAULT = 200;
 	/** プロパティデフォルト値 : プロバイダへのリクエストタイムアウト(ミリ秒) */
-	public static final int OAUTH_REQUEST_TIMEOUT_MILLIS_DEFAULT = 20000;
+	public static final int OAUTH_REQUEST_TIMEOUT_MILLIS_DEFAULT = 10000;
+	/** プロパティデフォルト値 : stateの有効期限(秒) */
+	public static final int OAUTH_STATE_EXPIRE_SEC_DEFAULT = 600;
 
 	/** URI階層 : oauth */
 	public static final String ACTION_OAUTH = "oauth";
@@ -33,8 +37,6 @@ public interface OAuthConst {
 	public static final String ACTION_OAUTHID = "oauthid";
 	/** URI階層 : create_state */
 	public static final String ACTION_CREATE_STATE = "create_state";
-	/** URI階層 : check_state */
-	public static final String ACTION_CHECK_STATE = "check_state";
 
 	/** parameter : client_id */
 	public static final String PARAM_CLIENT_ID = "client_id";
@@ -66,6 +68,12 @@ public interface OAuthConst {
 	public static final String PARAM_OAUTH_TOKEN = "oauth_token";
 	/** parameter : oauth_verifier */
 	public static final String PARAM_OAUTH_VERIFIER = "oauth_verifier";
+	/** parameter : code_challenge (PKCE) */
+	public static final String PARAM_CODE_CHALLENGE = "code_challenge";
+	/** parameter : code_challenge_method (PKCE) */
+	public static final String PARAM_CODE_CHALLENGE_METHOD = "code_challenge_method";
+	/** parameter : code_verifier (PKCE) */
+	public static final String PARAM_CODE_VERIFIER = "code_verifier";
 
 	/** taggingservice parameter : _service */
 	public static final String PARAM_SERVICE = RequestParam.PARAM_SERVICE;
@@ -76,6 +84,11 @@ public interface OAuthConst {
 	public static final String OPENID = "openid";
 	/** value : authorization_code */
 	public static final String AUTHORIZATION_CODE = "authorization_code";
+	/** value : S256 (PKCE code_challenge_method) */
+	public static final String CODE_CHALLENGE_METHOD_S256 = "S256";
+
+	/** Content-Type : application/x-www-form-urlencoded */
+	public static final String CONTENT_TYPE_FORM = "application/x-www-form-urlencoded";
 
 	/** 認証ヘッダ : Basic */
 	public static final String HEADER_AUTHORIZATION_BASIC = "Basic ";
@@ -86,6 +99,8 @@ public interface OAuthConst {
 	/** 認証ヘッダ : Token */
 	public static final String HEADER_AUTHORIZATION_TOKEN = ReflexServletConst.HEADER_AUTHORIZATION_TOKEN;
 
+	/** OAuthプロバイダ名に使用可能な文字 */
+	public static final String REGEX_PROVIDER = "^[a-z][a-z0-9]*$";
 	/** OAuthProvider 実装クラスのパッケージ */
 	public static final String OAUTHPROVIDER_PACKAGE = "jp.reflexworks.taggingservice.oauth.provider";
 	/** OAuthProvider 実装クラス名の末尾 */
@@ -95,12 +110,18 @@ public interface OAuthConst {
 
 	/** secretの長さ */
 	public static final int SECRET_LEN = 24;
+	/** PKCE code_verifierの長さ (43〜128文字) */
+	public static final int CODE_VERIFIER_LEN = 64;
+	/** ソーシャルアカウントに使用可能な文字 (キー /_oauth/{provider}/{ソーシャルアカウント} に使用するため) */
+	public static final String REGEX_SOCIAL_ACCOUNT = "^[0-9A-Za-z\\-_\\.]+$";
 
 	/** encoding */
 	public static final String ENCODING = Constants.ENCODING;
 
 	/** URI : /_oauthsecret (Redisに使用) */
 	public static final String URI_OAUTHSECRET = "/_oauthsecret";
+	/** URI : code_verifier (Redisキャッシュキーの末尾。/_oauthsecret/{provider}/{state}/code_verifier) */
+	public static final String URI_CODE_VERIFIER = "/code_verifier";
 	/** URI : ユーザ識別子 */
 	public static final String URI_OAUTH_ID = "/oauth_id";
 	/** URI : email */

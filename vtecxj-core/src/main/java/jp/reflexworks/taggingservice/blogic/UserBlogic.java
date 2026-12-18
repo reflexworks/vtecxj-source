@@ -19,6 +19,7 @@ import jp.reflexworks.taggingservice.exception.PermissionException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.plugin.AccessTokenManager;
 import jp.reflexworks.taggingservice.plugin.OAuthManager;
+import jp.reflexworks.taggingservice.plugin.PasskeyManager;
 import jp.reflexworks.taggingservice.plugin.UserManager;
 import jp.reflexworks.taggingservice.service.ServiceAuthenticationConst;
 import jp.reflexworks.taggingservice.sys.SystemContext;
@@ -267,6 +268,192 @@ public class UserBlogic {
 
 		UserManager userManager = TaggingEnvUtil.getUserManager();
 		return userManager.verifyChangeaccount(verifyCode, reflexContext);
+	}
+
+	/**
+	 * メールアドレス登録更新のための確認コードメール送信.
+	 * @param feed メールアドレス登録更新情報
+	 * @param reflexContext ReflexContext
+	 */
+	public void changeemail(FeedBase feed, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		// ログインしているかどうかチェック
+		checkLoginForChangeemail(reflexContext);
+		UserManager userManager = TaggingEnvUtil.getUserManager();
+		userManager.changeemail(feed, reflexContext);
+	}
+
+	/**
+	 * メールアドレス登録更新.
+	 * @param verifyCode 確認コード
+	 * @param reflexContext ReflexContext
+	 * @return 更新後のユーザトップエントリー
+	 */
+	public EntryBase verifyChangeemail(String verifyCode, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		// ログインしているかどうかチェック
+		checkLoginForChangeemail(reflexContext);
+		UserManager userManager = TaggingEnvUtil.getUserManager();
+		return userManager.verifyChangeemail(verifyCode, reflexContext);
+	}
+
+	/**
+	 * Passkey登録の確認コードをメール送信.
+	 * @param feed メールのタイトル・本文 (任意)
+	 * @param reflexContext ReflexContext
+	 */
+	public void sendPasskeyVerifyCode(FeedBase feed, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		checkAuth(reflexContext.getAuth());
+		getPasskeyManager().sendVerifyCode(feed, reflexContext);
+	}
+
+	/**
+	 * Passkey登録オプションを取得.
+	 * @param feed feed.titleに確認コード
+	 * @param reflexContext ReflexContext
+	 * @return 登録オプション
+	 */
+	public FeedBase getPasskeyRegisterOptions(FeedBase feed, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		checkAuth(reflexContext.getAuth());
+		return getPasskeyManager().getRegisterOptions(feed, reflexContext);
+	}
+
+	/**
+	 * Passkey登録.
+	 * @param feed entry.titleに表示名(任意)、entry.summaryに登録レスポンス
+	 * @param reflexContext ReflexContext
+	 * @return 登録したPasskeyエントリー
+	 */
+	public FeedBase createPasskey(FeedBase feed, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		checkAuth(reflexContext.getAuth());
+		return getPasskeyManager().createPasskey(feed, reflexContext);
+	}
+
+	/**
+	 * Passkey一覧を取得.
+	 * @param pAccount アカウント(ユーザ管理者の場合のみ指定可能)
+	 * @param reflexContext ReflexContext
+	 * @return Passkeyエントリー一覧
+	 */
+	public FeedBase getPasskeys(String pAccount, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		checkAuth(reflexContext.getAuth());
+		PasskeyManager passkeyManager = getPasskeyManager();
+		String account = editAccountParam(pAccount);
+		String uid = getPasskeyTargetUid(account, reflexContext);
+		return passkeyManager.getPasskeys(uid, reflexContext);
+	}
+
+	/**
+	 * Passkey削除.
+	 * @param credentialId credentialId。"*"はアカウント指定(ユーザ管理者)の場合のみ指定可能。
+	 * @param pAccount アカウント(ユーザ管理者の場合のみ指定可能)
+	 * @param reflexContext ReflexContext
+	 */
+	public void deletePasskey(String credentialId, String pAccount,
+			ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		checkAuth(reflexContext.getAuth());
+		CheckUtil.checkNotNull(credentialId, "credentialId");
+		PasskeyManager passkeyManager = getPasskeyManager();
+		String account = editAccountParam(pAccount);
+		boolean isOtherUser = isOtherUserAccount(account, reflexContext.getAuth());
+		if (!isOtherUser && PASSKEY_ALL.equals(credentialId)) {
+			throw new IllegalParameterException("credentialId '*' can only be specified with an account.");
+		}
+		String uid = getPasskeyTargetUid(account, reflexContext);
+		passkeyManager.deletePasskey(uid, credentialId, reflexContext);
+	}
+
+	/** Passkey削除 : 対象ユーザのPasskeyをすべて削除 */
+	private static final String PASSKEY_ALL = "*";
+
+	/**
+	 * Passkey管理プラグインを取得.
+	 * @return Passkey管理プラグイン
+	 * @throws IllegalParameterException Passkey管理プラグインが設定されていない場合
+	 */
+	private PasskeyManager getPasskeyManager() {
+		PasskeyManager passkeyManager = TaggingEnvUtil.getPasskeyManager();
+		if (passkeyManager == null) {
+			throw new IllegalParameterException("Passkey is not available.");
+		}
+		return passkeyManager;
+	}
+
+	/**
+	 * パラメータで指定されたアカウントを、ユーザ登録時と同じ規則で編集する.
+	 * <p>
+	 * 大文字を小文字にし、アカウント使用可能文字以外(+など)と、@より前の"."を除去する。
+	 * ({@link UserUtil#editAccount(String)})
+	 * ログインと同様に、メールアドレスをそのまま指定できるようにするため。
+	 * </p>
+	 * @param pAccount 指定されたアカウント
+	 * @return 編集したアカウント。指定がない場合はnull
+	 * @throws IllegalParameterException 編集の結果、空文字になった場合
+	 */
+	private String editAccountParam(String pAccount) {
+		if (StringUtils.isBlank(pAccount)) {
+			return null;
+		}
+		String account = UserUtil.editAccount(pAccount);
+		if (StringUtils.isBlank(account)) {
+			// 自分の指定とみなされないよう、エラーとする。
+			throw new IllegalParameterException("The account is invalid. " + pAccount);
+		}
+		return account;
+	}
+
+	/**
+	 * 自分以外のアカウントが指定されているかどうか.
+	 * @param pAccount 指定されたアカウント
+	 * @param auth 認証情報
+	 * @return 自分以外のアカウントが指定されている場合true
+	 */
+	private boolean isOtherUserAccount(String pAccount, ReflexAuthentication auth) {
+		return !StringUtils.isBlank(pAccount) && !pAccount.equals(auth.getAccount());
+	}
+
+	/**
+	 * Passkey一覧・削除の対象ユーザのUIDを取得.
+	 * 自分以外のアカウント指定はユーザ管理者のみ可能。(TOTP削除と同様)
+	 * @param pAccount 指定されたアカウント
+	 * @param reflexContext ReflexContext
+	 * @return UID
+	 */
+	private String getPasskeyTargetUid(String pAccount, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		ReflexAuthentication auth = reflexContext.getAuth();
+		if (!isOtherUserAccount(pAccount, auth)) {
+			return auth.getUid();
+		}
+		AclBlogic aclBlogic = new AclBlogic();
+		aclBlogic.checkAuthedGroup(auth, Constants.URI_GROUP_USERADMIN);
+		SystemContext systemContext = new SystemContext(auth,
+				reflexContext.getRequestInfo(), reflexContext.getConnectionInfo());
+		String uid = getUidByAccount(pAccount, systemContext);
+		if (StringUtils.isBlank(uid)) {
+			throw new IllegalParameterException("The user does not exist. " + pAccount);
+		}
+		return uid;
+	}
+
+	/**
+	 * メールアドレス登録更新のログインチェック.
+	 * @param reflexContext ReflexContext
+	 */
+	private void checkLoginForChangeemail(ReflexContext reflexContext)
+	throws PermissionException {
+		ReflexAuthentication auth = reflexContext.getAuth();
+		AclBlogic aclBlogic = new AclBlogic();
+		if (!aclBlogic.isAuthUser(auth)) {
+			PermissionException pe = new PermissionException();
+			pe.setSubMessage("User login is required for change email.");
+			throw pe;
+		}
 	}
 
 	/**
@@ -632,6 +819,10 @@ public class UserBlogic {
 
 	/**
 	 * UIDまたはアカウントの存在チェックを行い、UIDを返却する.
+	 * <p>
+	 * UIDで見つからない場合、アカウントとして検索する。
+	 * アカウントはユーザ登録時と同じ規則({@link UserUtil#editAccount(String)})で変換してから検索する。
+	 * </p>
 	 * @param user UIDまたはアカウント
 	 * @param systemContext SystemContext
 	 * @return UID
@@ -644,9 +835,13 @@ public class UserBlogic {
 			checkUserStatus(userTopEntry, user);
 		} else {
 			// アカウント検索
-			userTopEntry = getUserTopEntryByAccount(user, systemContext);
-			if (userTopEntry != null) {
-				checkUserStatus(userTopEntry, user);
+			// ユーザ登録時と同じ規則で変換してから検索する。(メールアドレスをそのまま指定できるようにするため)
+			String account = UserUtil.editAccount(user);
+			if (!StringUtils.isBlank(account)) {
+				userTopEntry = getUserTopEntryByAccount(account, systemContext);
+				if (userTopEntry != null) {
+					checkUserStatus(userTopEntry, user);
+				}
 			}
 		}
 		String uid = null;
@@ -703,10 +898,11 @@ public class UserBlogic {
 		checkAuth(auth);
 		// アカウント指定はサービス管理者のみ
 		String account = auth.getAccount();
-		if (!StringUtils.isBlank(pAccount) && !pAccount.equals(auth.getAccount())) {
+		String editAccount = editAccountParam(pAccount);
+		if (isOtherUserAccount(editAccount, auth)) {
 			AclBlogic aclBlogic = new AclBlogic();
 			aclBlogic.checkAuthedGroup(auth, Constants.URI_GROUP_USERADMIN);
-			account = pAccount;
+			account = editAccount;
 		}
 		UserManager userManager = TaggingEnvUtil.getUserManager();
 		return userManager.deleteTotp(account, reflexContext);

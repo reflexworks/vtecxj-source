@@ -30,6 +30,16 @@ public interface UserManagerDefaultConst {
 	public static final String URI_VERIFY = "/verify";
 	/** URI : error_count */
 	public static final String URI_ERROR_COUNT = "/error_count";
+	/** URI : changeemail (メールアドレス登録更新のキャッシュキー接頭辞) */
+	public static final String URI_CHANGEEMAIL = "/_changeemail";
+	/** URI : メールアドレス変更日時エントリーの階層 (/_user/{UID}/email_changed) */
+	public static final String URI_LAYER_EMAIL_CHANGED = "/email_changed";
+	/** URI : Passkey登録の確認コードのキャッシュキー接頭辞 (/_passkeyverify/{UID}/verify 等) */
+	public static final String URI_PASSKEYVERIFY = "/_passkeyverify";
+	/** URI : メールアドレス登録更新の確認コードメール設定 */
+	public static final String URI_SETTINGS_CHANGEEMAIL = Constants.URI_SETTINGS + "/changeemail";
+	/** URI : メールアドレス変更通知メール設定 */
+	public static final String URI_SETTINGS_CHANGEEMAIL_NOTICE = Constants.URI_SETTINGS + "/changeemail_notice";
 
 	/** WSSE Createdの未来時間チェック(分) */
 	public static final int CREATED_AFTER_MINUTE = 5;
@@ -58,6 +68,10 @@ public interface UserManagerDefaultConst {
 	public static final String REPLACE_REGEX_PASSRESET_TOKEN = "\\$\\{PASSRESET_TOKEN\\}";
 	/** メッセージ置き換え文字列 : PASSWORD */
 	public static final String REPLACE_REGEX_PASSWORD = "\\$\\{PASSWORD\\}";
+	/** メッセージ置き換え文字列 : アカウント */
+	public static final String REPLACE_REGEX_ACCOUNT = "\\$\\{ACCOUNT\\}";
+	/** メッセージ置き換え文字列 : メールアドレス */
+	public static final String REPLACE_REGEX_EMAIL = "\\$\\{EMAIL\\}";
  	/** パスワード変更で旧パスワード・一時トークンチェックを行わない旧バージョン */
 	public static final String CHANGEPHASH_LEGACY = "true";
 	/** パスワード変更一時トークンの文字数 */

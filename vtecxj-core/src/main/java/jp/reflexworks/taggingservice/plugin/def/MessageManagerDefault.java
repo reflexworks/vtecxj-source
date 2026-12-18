@@ -313,6 +313,42 @@ public class MessageManagerDefault implements MessageManager {
 	}
 
 	/**
+	 * メールアドレス登録更新のためのメール送信のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgChangeemail(String serviceName) {
+		return MessageConst.MSG_SENDEMAIL;
+	}
+
+	/**
+	 * メールアドレス登録更新完了のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgChangeemailVerify(String serviceName) {
+		return MessageConst.MSG_CHANGEEMAIL_VERIFY;
+	}
+
+	/**
+	 * Passkey登録の確認コードメール送信のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgPasskeyVerifyCode(String serviceName) {
+		return MessageConst.MSG_SENDEMAIL;
+	}
+
+	/**
+	 * Passkey削除完了のメッセージを取得.
+	 * @param serviceName サービス名
+	 * @return メッセージ
+	 */
+	public String getMsgDeletePasskey(String serviceName) {
+		return MessageConst.MSG_DELETE_PASSKEY;
+	}
+
+	/**
 	 * 既存ユーザとソーシャルログインユーザの紐付けリクエストのメッセージを取得.
 	 * 確認コードのメール送信完了
 	 * @param serviceName サービス名

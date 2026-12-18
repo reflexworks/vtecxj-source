@@ -66,10 +66,14 @@
       </exclusions>
     </dependency>
 
+    <!-- Expo Push は expo-server-sdk を使用せず、Expo Push API を直接呼び出す。
+         (expo-server-sdk 1.1.0 は Jackson 2.11 を同梱しており、Jackson 3 と競合するため) -->
+
     <dependency>
-      <groupId>io.github.jav</groupId>
-      <artifactId>expo-server-sdk</artifactId>
-      <version>1.1.0</version>
+      <groupId>junit</groupId>
+      <artifactId>junit</artifactId>
+      <version>4.13.2</version>
+      <scope>test</scope>
     </dependency>
 
   </dependencies>
