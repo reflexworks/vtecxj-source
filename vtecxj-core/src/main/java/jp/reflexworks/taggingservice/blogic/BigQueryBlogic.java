@@ -186,6 +186,11 @@ public class BigQueryBlogic {
 		bqManager.checkBq(feed, auth, requestInfo, connectionInfo);
 		
 		if (async) {
+			// 匿名の登録・更新の制限
+			// 非同期処理にはリクエストが引き継がれないため、ここでチェックする。
+			AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+			anonymousWriteBlogic.checkFeed(feed, parentUri, reflexContext.getRequest(), auth, 
+					requestInfo, connectionInfo);
 			// 非同期でBDBに登録し、その後BigQueryに登録
 			BigQueryAsyncBdbqCallable callable = new BigQueryAsyncBdbqCallable(OperationType.INSERT, 
 					feed, parentUri, tableNames);
@@ -269,6 +274,11 @@ public class BigQueryBlogic {
 		bqManager.checkBq(checkFeed, auth, requestInfo, connectionInfo);
 
 		if (async) {
+			// 匿名の登録・更新の制限
+			// 非同期処理にはリクエストが引き継がれないため、ここでチェックする。
+			AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+			anonymousWriteBlogic.checkFeed(feed, parentUri, reflexContext.getRequest(), auth, 
+					requestInfo, connectionInfo);
 			// 非同期でBDBを更新し、その後BigQueryに登録
 			BigQueryAsyncBdbqCallable callable = new BigQueryAsyncBdbqCallable(OperationType.UPDATE, 
 					feed, parentUri, tableNames);

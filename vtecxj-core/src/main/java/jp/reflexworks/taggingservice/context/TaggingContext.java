@@ -1309,7 +1309,7 @@ public class TaggingContext implements ReflexContext {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.post(feed, uri, ext, targetServiceName, targetServiceKey,
-					auth, requestInfo, connectionInfo);
+					req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("post", feed, uri, e);
 			requestInfo.setReflexContextMessage(msg);
@@ -1610,7 +1610,7 @@ public class TaggingContext implements ReflexContext {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.put(feed, uri, updateAllIndex, targetServiceName, targetServiceKey,
-					auth, requestInfo, connectionInfo);
+					req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("put", feed, uri, e);
 			requestInfo.setReflexContextMessage(msg);
@@ -1697,7 +1697,7 @@ public class TaggingContext implements ReflexContext {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.bulkPut(feed, uri, async, updateAllIndex, 
 					targetServiceName, targetServiceKey,
-					auth, requestInfo, connectionInfo);
+					req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("bulkPut", feed, uri, e);
 			requestInfo.setReflexContextMessage(msg);
@@ -1784,7 +1784,7 @@ public class TaggingContext implements ReflexContext {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.bulkSerialPut(feed, uri, async, updateAllIndex, 
 					targetServiceName, targetServiceKey, 
-					auth, requestInfo, connectionInfo);
+					req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("bulkSerialPut", feed, uri, e);
 			requestInfo.setReflexContextMessage(msg);
@@ -4069,7 +4069,7 @@ public class TaggingContext implements ReflexContext {
 	throws IOException, TaggingException {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
-			return blogic.addAlias(feed, auth, requestInfo, connectionInfo);
+			return blogic.addAlias(feed, req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("addAlias", e);
 			requestInfo.setReflexContextMessage(msg);
@@ -4088,7 +4088,7 @@ public class TaggingContext implements ReflexContext {
 	throws IOException, TaggingException {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
-			return blogic.removeAlias(feed, auth, requestInfo, connectionInfo);
+			return blogic.removeAlias(feed, req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("removeAlias", e);
 			requestInfo.setReflexContextMessage(msg);
@@ -4107,7 +4107,7 @@ public class TaggingContext implements ReflexContext {
 	throws IOException, TaggingException {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
-			return blogic.addAcl(feed, auth, requestInfo, connectionInfo);
+			return blogic.addAcl(feed, req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("addAcl", e);
 			requestInfo.setReflexContextMessage(msg);
@@ -4126,7 +4126,7 @@ public class TaggingContext implements ReflexContext {
 	throws IOException, TaggingException {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
-			return blogic.removeAcl(feed, auth, requestInfo, connectionInfo);
+			return blogic.removeAcl(feed, req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("removeAcl", e);
 			requestInfo.setReflexContextMessage(msg);

@@ -161,6 +161,9 @@ public class ContentBlogic implements ReflexServletConst {
 		// ACLチェック
 		aclBlogic.checkAcl(uri, AtomConst.ACL_TYPE_UPDATE, auth,
 				requestInfo, connectionInfo);
+		// 匿名の登録・更新の制限
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+		anonymousWriteBlogic.checkUri(uri, req, auth, requestInfo, connectionInfo);
 
 		// リクエストヘッダを取得
 		Map<String, String> headers = getHeaders(req);
@@ -230,6 +233,7 @@ public class ContentBlogic implements ReflexServletConst {
 			logger.info(sb.toString());
 		}
 
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
 		List<EntryBase> entries = new ArrayList<EntryBase>();
 		try {
 			for (Part part : req.getParts()) {
@@ -268,6 +272,8 @@ public class ContentBlogic implements ReflexServletConst {
 						// ACLチェック
 						aclBlogic.checkAcl(uri, AtomConst.ACL_TYPE_UPDATE, auth,
 								requestInfo, connectionInfo);
+						// 匿名の登録・更新の制限
+						anonymousWriteBlogic.checkUri(uri, req, auth, requestInfo, connectionInfo);
 
 						Map<String, String> headers = getHeaders(part);
 						// ストリーム入力チェック
@@ -351,6 +357,9 @@ public class ContentBlogic implements ReflexServletConst {
 		String aclUri = aclBlogic.getDummySelfidUri(parentUri);
 		aclBlogic.checkAcl(aclUri, AtomConst.ACL_TYPE_CREATE, auth,
 				requestInfo, connectionInfo);
+		// 匿名の登録・更新の制限
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+		anonymousWriteBlogic.checkUri(aclUri, req, auth, requestInfo, connectionInfo);
 
 		Map<String, String> headers = getHeaders(req);
 		if (isSignedUrl) {

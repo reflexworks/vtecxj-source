@@ -642,6 +642,41 @@ public class AclManagerDefault implements AclManager, AclConst {
 	}
 
 	/**
+	 * 匿名(`*`)での登録または更新を許可しているACLのキーを取得.
+	 * @param uri 登録・更新するキー (自動採番の場合、selfidはダミー)
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return ACLが設定されているキー。匿名での登録・更新が許可されていない場合null。
+	 */
+	@Override
+	public String getAnonymousWriteAclUri(String uri, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		AclBlogic aclBlogic = new AclBlogic();
+		String targetUri = aclBlogic.cutDummySelfidUri(uri);
+		EntryBase aclEntry = getNearestAclEntry(targetUri, auth, requestInfo, connectionInfo);
+		if (aclEntry == null) {
+			return null;
+		}
+		boolean isMyLayer = targetUri.equals(uri) && isEntryOfUri(aclEntry, uri);
+		boolean isExternal = auth != null && auth.isExternal();
+		for (Contributor contributor : TaggingEntryUtil.getAcls(aclEntry)) {
+			String urn = contributor.getUri();
+			String[] urnParts = urn.split("\\,");
+			if (urnParts.length != IDX_ACLTYPE + 1 ||
+					!ACL_USER_ANY.equals(getAclUserByUrn(urnParts))) {
+				continue;
+			}
+			if (hasAclType(urn, ACL_TYPE_CREATE, isMyLayer, isExternal) ||
+					hasAclType(urn, ACL_TYPE_UPDATE, isMyLayer, isExternal)) {
+				return aclEntry.getMyUri();
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * 指定された階層とその上位階層のうち、最も近いACL設定のあるEntryを取得.
 	 * @param uri 階層
 	 * @param auth 認証情報

@@ -34,6 +34,7 @@ import jp.reflexworks.taggingservice.exception.OutOfRangeException;
 import jp.reflexworks.taggingservice.exception.PayloadTooLargeException;
 import jp.reflexworks.taggingservice.exception.PaymentRequiredException;
 import jp.reflexworks.taggingservice.exception.PermissionException;
+import jp.reflexworks.taggingservice.exception.RateLimitException;
 import jp.reflexworks.taggingservice.exception.RequestSecurityException;
 import jp.reflexworks.taggingservice.exception.ShutdownException;
 import jp.reflexworks.taggingservice.exception.SignatureInvalidException;
@@ -264,6 +265,11 @@ public class ReflexExceptionUtil implements ReflexServletConst {
 		} else if (e instanceof PaymentRequiredException) {
 			// サービス使用の制限オーバー
 			statusCode = HttpStatus.SC_PAYMENT_REQUIRED;
+			message = e.getMessage();
+
+		} else if (e instanceof RateLimitException) {
+			// リクエスト回数の上限超過
+			statusCode = HttpStatus.SC_TOO_MANY_REQUESTS;
 			message = e.getMessage();
 
 		} else if (e instanceof EOFException) {

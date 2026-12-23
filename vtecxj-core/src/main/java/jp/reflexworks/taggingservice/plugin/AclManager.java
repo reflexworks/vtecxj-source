@@ -110,4 +110,18 @@ public interface AclManager extends ReflexPlugin {
 	public boolean hasAclUserAndType(List<Contributor> contributors,
 			String aclUser, String action);
 
+	/**
+	 * 匿名(`*`)での登録または更新を許可しているACLのキーを取得.
+	 * @param uri 登録・更新するキー (自動採番の場合、selfidはダミー)
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return ACLが設定されているキー。匿名での登録・更新が許可されていない場合null。
+	 */
+	public default String getAnonymousWriteAclUri(String uri, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		return null;
+	}
+
 }

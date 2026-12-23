@@ -66,6 +66,23 @@ public class ProviderUtil {
 	}
 
 	/**
+	 * 正しいAPIKeyが指定されているかどうか.
+	 * サーバサイドJSはAPIKeyなしでもExternalとなるため、APIKeyの有無はこのメソッドで判定する。
+	 * @param req リクエスト
+	 * @return 正しいAPIKeyが指定されている場合true
+	 */
+	public static boolean hasValidAPIKey(ReflexRequest req)
+	throws IOException, TaggingException {
+		String apiKey = getAPIKeyFromRequest(req);
+		if (StringUtils.isBlank(apiKey)) {
+			return false;
+		}
+		ServiceBlogic serviceBlogic = new ServiceBlogic();
+		return apiKey.equals(serviceBlogic.getAPIKey(req.getServiceName(),
+				req.getRequestInfo(), req.getConnectionInfo()));
+	}
+
+	/**
 	 * リクエストヘッダからAPIKeyを取り出す。
 	 * @param req リクエスト
 	 * @return APIKey

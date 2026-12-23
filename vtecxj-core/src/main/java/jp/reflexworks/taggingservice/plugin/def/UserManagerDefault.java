@@ -1584,7 +1584,7 @@ public class UserManagerDefault implements UserManager {
 				if ((Link.REL_SELF.equals(link._$rel) ||
 						Link.REL_ALTERNATE.equals(link._$rel)) &&
 						link._$href != null) {
-					link._$href = link._$href.replaceAll(Constants.ADDUSERINFO_UID, uid);
+					link._$href = link._$href.replaceAll(UserManagerDefaultConst.ADDUSERINFO_UID, uid);
 				}
 			}
 		}
@@ -1594,7 +1594,7 @@ public class UserManagerDefault implements UserManager {
 		if (contributors != null) {
 			for (Contributor contributor : contributors) {
 				if (contributor.uri != null) {
-					contributor.uri = contributor.uri.replaceAll(Constants.ADDUSERINFO_UID, uid);
+					contributor.uri = contributor.uri.replaceAll(UserManagerDefaultConst.ADDUSERINFO_UID, uid);
 				}
 			}
 		}
@@ -1634,10 +1634,10 @@ public class UserManagerDefault implements UserManager {
 			String[] lines = adduserinfoEntry.summary.split(Constants.NEWLINE);
 			for (String line : lines) {
 				String uri = StringUtils.trim(line);
-				if (uri.indexOf(Constants.ADDUSERINFO_UID) > 0) {
+				if (uri.indexOf(UserManagerDefaultConst.ADDUSERINFO_UID) > 0) {
 					try {
 						// #に仮の値を設定してURIフォーマットチェックを行う。
-						String tmpUri = uri.replace(Constants.ADDUSERINFO_UID, "999");
+						String tmpUri = uri.replace(UserManagerDefaultConst.ADDUSERINFO_UID, "999");
 						CheckUtil.checkUri(tmpUri);
 
 						EntryBase entry = TaggingEntryUtil.createEntry(serviceName);

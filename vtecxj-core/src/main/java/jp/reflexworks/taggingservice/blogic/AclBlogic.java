@@ -129,6 +129,21 @@ public class AclBlogic {
 	}
 
 	/**
+	 * 匿名(`*`)での登録または更新を許可しているACLのキーを取得.
+	 * @param uri 登録・更新するキー (自動採番の場合、selfidはダミー)
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return ACLが設定されているキー。匿名での登録・更新が許可されていない場合null。
+	 */
+	public String getAnonymousWriteAclUri(String uri, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		AclManager aclManager = TaggingEnvUtil.getAclManager();
+		return aclManager.getAnonymousWriteAclUri(uri, auth, requestInfo, connectionInfo);
+	}
+
+	/**
 	 * ACLチェックで親階層指定の場合、selfidにダミーを設定したURIでチェックする。
 	 * (フィード検索・カウント取得・自動採番登録・Hash更新)
 	 * @param parentUri 親階層
