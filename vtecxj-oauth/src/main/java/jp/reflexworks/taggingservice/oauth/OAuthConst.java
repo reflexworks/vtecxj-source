@@ -3,6 +3,7 @@ package jp.reflexworks.taggingservice.oauth;
 import jp.reflexworks.servlet.ReflexServletConst;
 import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.util.Constants;
+import jp.reflexworks.taggingservice.util.UserUtil;
 
 /**
  * TaggingService OAuth 定数クラス.
@@ -164,8 +165,8 @@ public interface OAuthConst {
 	/** message : 紐付け削除リクエスト完了 */
 	public static final String MSG_DELETE_OAUTHID = "Social account is deleted.";
 
-	/** TaggingServiceアカウントの区切り文字 */
-	public static final String MARK_ACCOUNT = "@@";
+	/** TaggingServiceアカウントの区切り文字 (vtecxj-coreのソーシャルログインアカウントの判定と共通) */
+	public static final String MARK_ACCOUNT = UserUtil.SOCIAL_ACCOUNT_MARK;
 	/** 外部連携用ユーザ登録の追加EntryのキーのUIDを表す記号 */
 	public static final String MARK_UID = "#";
 	

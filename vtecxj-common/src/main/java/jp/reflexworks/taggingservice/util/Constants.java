@@ -5,7 +5,6 @@ import java.util.regex.Pattern;
 
 import jp.reflexworks.atom.api.AtomConst;
 import jp.reflexworks.servlet.ReflexServletConst;
-import jp.reflexworks.taggingservice.api.SettingConst;
 
 /**
  * 定数定義クラス
@@ -83,8 +82,6 @@ public interface Constants extends AtomConst {
 	public static final String URI_SYSTEM_PREFIX = "/_";
 	/** URI : log */
 	public static final String URI_LOG = "/_log";
-	/** ユーザ初期エントリー設定 : ユーザ番号に置き換える記号 */
-	public static final String ADDUSERINFO_UID = SettingConst.SETTING_USERINIT_UID;
 
 	/** URI : settings (value) */
 	public static final String URI_SETTINGS_VAL = "_settings";

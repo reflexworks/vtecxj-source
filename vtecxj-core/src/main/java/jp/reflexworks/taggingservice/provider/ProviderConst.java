@@ -58,6 +58,8 @@ public interface ProviderConst extends RequestParam {
 	public static final String HEADER_APIKEY = "X-APIKEY";
 	/** リクエストヘッダ : APIKey小文字 */
 	public static final String HEADER_APIKEY_LOWER = HEADER_APIKEY.toLowerCase(Locale.ENGLISH);
+	/** リクエストヘッダ : 利用者のIPアドレス (APIKeyが正しい場合のみ有効) */
+	public static final String HEADER_CLIENT_IP = "X-Vtecx-Client-IP";
 
 	/** メール送信 : to */
 	public static final String SENDMAIL_TO = "to";

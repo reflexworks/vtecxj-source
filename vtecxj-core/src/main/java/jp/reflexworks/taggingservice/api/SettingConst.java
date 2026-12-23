@@ -69,6 +69,16 @@ public interface SettingConst {
 	 * _distkey.plainindex.{連番}={親キーの正規表現}
 	 */
 	public static final String DISTKEY_PLAININDEX_PREFIX = "_distkey.plainindex.";
+	/** 匿名の登録・更新のIPアドレスごとの上限 {回数}/{秒} **/
+	public static final String RATELIMIT_ANONYMOUS_WRITE = "_ratelimit.anonymous.write";
+	/** 匿名の登録・更新のフォルダ全体の上限 {回数}/{秒} **/
+	public static final String RATELIMIT_ANONYMOUS_WRITE_TOTAL = "_ratelimit.anonymous.write.total";
+	/** 匿名の登録・更新でreCAPTCHAを必須とするキーの正規表現 (上位階層が合致する場合も対象) **/
+	public static final String CAPTCHA_REQUIRED_ANONYMOUS = "_captcha.required.anonymous";
+	/** 匿名の登録・更新のreCAPTCHAアクション名 **/
+	public static final String CAPTCHA_REQUIRED_ANONYMOUS_ACTION = "_captcha.required.anonymous.action";
+	/** reCAPTCHA Enterprise(スコア型)のサイトキー (検証処理はvtecxj-recaptchaプロジェクト) */
+	public static final String RECAPTCHA_SITEKEY = "_recaptcha.sitekey";
 
 	/**
 	 * サービスの情報が存在する場合、システムの情報を無視する設定一覧.

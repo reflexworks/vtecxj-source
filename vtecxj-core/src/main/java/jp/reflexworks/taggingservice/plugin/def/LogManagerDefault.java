@@ -30,6 +30,7 @@ import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.SubMessage;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.plugin.LogManager;
+import jp.reflexworks.taggingservice.provider.ProviderConst;
 import jp.reflexworks.taggingservice.provider.ProviderUtil;
 import jp.reflexworks.taggingservice.sys.SystemContext;
 import jp.reflexworks.taggingservice.util.Constants;
@@ -592,14 +593,7 @@ public class LogManagerDefault implements LogManager {
 				if (valNum > 1) {
 					tmp.append(",");
 				}
-				String value = values.nextElement();
-				if (name.equalsIgnoreCase(ReflexServletConst.HEADER_AUTHORIZATION)) {
-					value = MaskUtil.maskAuthorizationHeader(value);
-				} else if (name.equalsIgnoreCase("Cookie")) {
-					value = MaskUtil.maskCookieSid(value);
-				}
-
-				tmp.append(value);
+				tmp.append(maskRequestHeader(name, values.nextElement()));
 			}
 			if (valNum > 1) {
 				sb.append("[");
@@ -610,6 +604,23 @@ public class LogManagerDefault implements LogManager {
 			}
 		}
 		return sb.toString();
+	}
+
+	/**
+	 * リクエストヘッダの値のうち、トークン等を伏せ字にする.
+	 * @param name ヘッダ名
+	 * @param value 値
+	 * @return ログ出力する値
+	 */
+	static String maskRequestHeader(String name, String value) {
+		if (name.equalsIgnoreCase(ReflexServletConst.HEADER_AUTHORIZATION)) {
+			return MaskUtil.maskAuthorizationHeader(value);
+		} else if (name.equalsIgnoreCase(ProviderConst.HEADER_APIKEY)) {
+			return MaskUtil.maskToken(value);
+		} else if (name.equalsIgnoreCase("Cookie")) {
+			return MaskUtil.maskCookieSid(value);
+		}
+		return value;
 	}
 
 	/**

@@ -24,6 +24,7 @@ import jp.reflexworks.atom.mapper.FeedTemplateMapper.Meta;
 import jp.reflexworks.taggingservice.api.ConnectionInfo;
 import jp.reflexworks.taggingservice.api.ReflexAuthentication;
 import jp.reflexworks.taggingservice.api.ReflexContext;
+import jp.reflexworks.taggingservice.api.ReflexRequest;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
@@ -343,13 +344,14 @@ public class DatastoreBlogic {
 	 * @param ext キー自動採番の場合の拡張子
 	 * @param targetServiceName 対象サービス名
 	 * @param targetServiceKey 対象サービスのサービスキー
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 * @return 登録したFeed
 	 */
 	public FeedBase post(FeedBase feed, String parentUri, String ext,
-			String targetServiceName, String targetServiceKey,
+			String targetServiceName, String targetServiceKey, ReflexRequest req,
 			ReflexAuthentication auth, RequestInfo requestInfo,
 			ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
@@ -362,6 +364,10 @@ public class DatastoreBlogic {
 		ServiceBlogic serviceBlogic = new ServiceBlogic();
 		ReflexAuthentication tmpAuth = serviceBlogic.authenticateByCooperationService(
 				targetServiceName, targetServiceKey, auth, requestInfo, connectionInfo);
+
+		// 匿名の登録・更新の制限
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+		anonymousWriteBlogic.checkFeed(feed, parentUri, req, tmpAuth, requestInfo, connectionInfo);
 
 		// 登録処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
@@ -382,6 +388,7 @@ public class DatastoreBlogic {
 	 * @param updateAllIndex インデックスをすべて更新(データパッチ用)
 	 * @param targetServiceName 対象サービス名
 	 * @param targetServiceKey 対象サービスのサービスキー
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
@@ -389,7 +396,7 @@ public class DatastoreBlogic {
 	 */
 	public FeedBase put(FeedBase feed, String parentUri,
 			boolean updateAllIndex,
-			String targetServiceName, String targetServiceKey,
+			String targetServiceName, String targetServiceKey, ReflexRequest req,
 			ReflexAuthentication auth, RequestInfo requestInfo,
 			ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
@@ -402,6 +409,10 @@ public class DatastoreBlogic {
 		ServiceBlogic serviceBlogic = new ServiceBlogic();
 		ReflexAuthentication tmpAuth = serviceBlogic.authenticateByCooperationService(
 				targetServiceName, targetServiceKey, auth, requestInfo, connectionInfo);
+
+		// 匿名の登録・更新の制限
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+		anonymousWriteBlogic.checkFeed(feed, parentUri, req, tmpAuth, requestInfo, connectionInfo);
 
 		// 更新処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
@@ -425,13 +436,14 @@ public class DatastoreBlogic {
 	 * @param updateAllIndex インデックスをすべて更新(データパッチ用)
 	 * @param targetServiceName 対象サービス名
 	 * @param targetServiceKey 対象サービスのサービスキー
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 */
 	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, String parentUri, boolean async,
 			boolean updateAllIndex, 
-			String targetServiceName, String targetServiceKey,
+			String targetServiceName, String targetServiceKey, ReflexRequest req,
 			ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
@@ -445,6 +457,10 @@ public class DatastoreBlogic {
 		ServiceBlogic serviceBlogic = new ServiceBlogic();
 		ReflexAuthentication tmpAuth = serviceBlogic.authenticateByCooperationService(
 				targetServiceName, targetServiceKey, auth, requestInfo, connectionInfo);
+
+		// 匿名の登録・更新の制限
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+		anonymousWriteBlogic.checkFeed(feed, parentUri, req, tmpAuth, requestInfo, connectionInfo);
 
 		// 一括更新処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
@@ -462,13 +478,14 @@ public class DatastoreBlogic {
 	 * @param updateAllIndex インデックスをすべて更新(データパッチ用)
 	 * @param targetServiceName 対象サービス名
 	 * @param targetServiceKey 対象サービスのサービスキー
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 */
 	public Future<List<UpdatedInfo>> bulkSerialPut(FeedBase feed, String parentUri, boolean async,
 			boolean updateAllIndex, 
-			String targetServiceName, String targetServiceKey,
+			String targetServiceName, String targetServiceKey, ReflexRequest req,
 			ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
@@ -482,6 +499,10 @@ public class DatastoreBlogic {
 		ServiceBlogic serviceBlogic = new ServiceBlogic();
 		ReflexAuthentication tmpAuth = serviceBlogic.authenticateByCooperationService(
 				targetServiceName, targetServiceKey, auth, requestInfo, connectionInfo);
+
+		// 匿名の登録・更新の制限
+		AnonymousWriteBlogic anonymousWriteBlogic = new AnonymousWriteBlogic();
+		anonymousWriteBlogic.checkFeed(feed, parentUri, req, tmpAuth, requestInfo, connectionInfo);
 
 		// 一括更新処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
@@ -558,40 +579,44 @@ public class DatastoreBlogic {
 	 * エイリアス追加
 	 * @param feed Feed
 	 * @param parentUri キー自動採番の場合の親階層
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 */
-	public FeedBase addAlias(FeedBase feed, ReflexAuthentication auth,
+	public FeedBase addAlias(FeedBase feed, ReflexRequest req, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
-		return updateAlias(feed, true, auth, requestInfo, connectionInfo);
+		return updateAlias(feed, true, req, auth, requestInfo, connectionInfo);
 	}
 
 	/**
 	 * エイリアス削除
 	 * @param feed Feed
 	 * @param parentUri キー自動採番の場合の親階層
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 */
-	public FeedBase removeAlias(FeedBase feed, ReflexAuthentication auth,
+	public FeedBase removeAlias(FeedBase feed, ReflexRequest req, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
-		return updateAlias(feed, false, auth, requestInfo, connectionInfo);
+		return updateAlias(feed, false, req, auth, requestInfo, connectionInfo);
 	}
 
 	/**
 	 * エイリアス更新
 	 * @param feed Feed
 	 * @param isAdd エイリアス追加の場合true、エイリアス削除の場合false
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 * @return 更新したFeed
 	 */
-	private FeedBase updateAlias(FeedBase feed, boolean isAdd, ReflexAuthentication auth,
+	private FeedBase updateAlias(FeedBase feed, boolean isAdd, ReflexRequest req,
+			ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
@@ -656,49 +681,53 @@ public class DatastoreBlogic {
 			paramFeed.addEntry(paramEntry);
 		}
 
-		return put(paramFeed, null, false, null, null, auth, requestInfo, connectionInfo);
+		return put(paramFeed, null, false, null, null, req, auth, requestInfo, connectionInfo);
 	}
 
 	/**
 	 * ACL追加
 	 * @param feed Feed
 	 * @param parentUri キー自動採番の場合の親階層
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 * @return 更新したFeed
 	 */
-	public FeedBase addAcl(FeedBase feed, ReflexAuthentication auth,
+	public FeedBase addAcl(FeedBase feed, ReflexRequest req, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
-		return updateAcl(feed, true, auth, requestInfo, connectionInfo);
+		return updateAcl(feed, true, req, auth, requestInfo, connectionInfo);
 	}
 
 	/**
 	 * ACL削除
 	 * @param feed Feed
 	 * @param parentUri キー自動採番の場合の親階層
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 * @return 更新したFeed
 	 */
-	public FeedBase removeAcl(FeedBase feed, ReflexAuthentication auth,
+	public FeedBase removeAcl(FeedBase feed, ReflexRequest req, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
-		return updateAcl(feed, false, auth, requestInfo, connectionInfo);
+		return updateAcl(feed, false, req, auth, requestInfo, connectionInfo);
 	}
 
 	/**
 	 * ACL更新
 	 * @param feed Feed
 	 * @param isAdd ACL追加の場合true、ACL削除の場合false
+	 * @param req リクエスト。内部処理の場合null。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 * @return 更新したFeed
 	 */
-	private FeedBase updateAcl(FeedBase feed, boolean isAdd, ReflexAuthentication auth,
+	private FeedBase updateAcl(FeedBase feed, boolean isAdd, ReflexRequest req,
+			ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
@@ -791,7 +820,7 @@ public class DatastoreBlogic {
 			paramFeed.addEntry(paramEntry);
 		}
 
-		return put(paramFeed, null, false, null, null, auth, requestInfo, connectionInfo);
+		return put(paramFeed, null, false, null, null, req, auth, requestInfo, connectionInfo);
 	}
 
 	/**

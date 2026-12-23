@@ -1,5 +1,6 @@
 package jp.reflexworks.taggingservice.plugin.def;
 
+import jp.reflexworks.taggingservice.api.SettingConst;
 import jp.reflexworks.taggingservice.util.Constants;
 import jp.reflexworks.taggingservice.util.UserUtil;
 
@@ -95,5 +96,8 @@ public interface UserManagerDefaultConst {
 
 	/** 外部連携によるユーザ登録で合わせて登録するEntryのURIについて、UID変換文字 */
 	public static final String REGEX_CONVERT_UID = "#";
+	
+	/** ユーザ初期エントリー設定 : ユーザ番号に置き換える記号 */
+	public static final String ADDUSERINFO_UID = SettingConst.SETTING_USERINIT_UID;
 
 }

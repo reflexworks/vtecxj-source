@@ -31,6 +31,7 @@ import jp.reflexworks.taggingservice.exception.InvalidServiceSettingException;
 import jp.reflexworks.taggingservice.exception.NoEntryException;
 import jp.reflexworks.taggingservice.exception.NotInServiceException;
 import jp.reflexworks.taggingservice.exception.PermissionException;
+import jp.reflexworks.taggingservice.exception.RateLimitException;
 import jp.reflexworks.taggingservice.exception.ShutdownException;
 import jp.reflexworks.taggingservice.exception.SignatureInvalidException;
 import jp.reflexworks.taggingservice.plugin.RequestResponseManager;
@@ -41,6 +42,9 @@ import jp.sourceforge.reflex.util.StringUtils;
  * 例外判定ユーティリティ.
  */
 public class ExceptionUtil implements ReflexServletConst {
+
+	/** レスポンスヘッダ : 再リクエスト可能になるまでの時間(秒) */
+	private static final String HEADER_RETRY_AFTER = "Retry-After";
 
 	/** ロガー. */
 	private static Logger logger = LoggerFactory.getLogger(ExceptionUtil.class);
@@ -130,6 +134,14 @@ public class ExceptionUtil implements ReflexServletConst {
 			logBlogic.writeLogger(responseCode, sb.toString(), LogLevel.ERROR, e,
 					serviceName, requestInfo, connectionInfo);
 
+		} else if (e instanceof RateLimitException) {
+			// リクエスト回数の上限超過
+			// 大量のリクエストを拒否する際に書き込みが発生しないよう、ログエントリーは出力しない。
+			if (logger.isInfoEnabled()) {
+				logger.info(LogUtil.getRequestInfoStr(requestInfo) + message + " " +
+						((RateLimitException)e).getSubMessage());
+			}
+
 		} else if (responseCode == HttpStatus.SC_UPGRADE_REQUIRED) {
 			// サービス設定エラー
 			// スタックトレースは出力しない。ログエントリーのみ。
@@ -169,6 +181,11 @@ public class ExceptionUtil implements ReflexServletConst {
 				!(e instanceof AuthLockedException)) {
 			// WWW-Authenticate: None
 			resp.addHeader(HEADER_WWW_AUTHENTICATE, HEADER_VALUE_NONE);
+		}
+
+		if (e instanceof RateLimitException) {
+			resp.addHeader(HEADER_RETRY_AFTER,
+					String.valueOf(((RateLimitException)e).getRetryAfterSec()));
 		}
 
 		// ログイン認証エラーの場合は、ログイン履歴を出力する。
