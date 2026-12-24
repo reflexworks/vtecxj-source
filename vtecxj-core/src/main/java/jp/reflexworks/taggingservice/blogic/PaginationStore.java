@@ -277,6 +277,20 @@ public class PaginationStore {
 	}
 
 	/**
+	 * ページング処理ロックの有効時間(ミリ秒)を取得.
+	 * 処理が異常終了した場合にロックが残り続けないよう、この時間を過ぎたロックは無効とする。
+	 * @return ロック有効時間(ミリ秒)
+	 */
+	public long getLockExpireMillis() {
+		if (anonymous) {
+			return getAnonymousLockExpireMillis();
+		}
+		return TaggingEnvUtil.getSystemPropLong(
+				TaggingEnvConst.PAGINATION_LOCK_EXPIRE_MILLIS,
+				TaggingEnvConst.PAGINATION_LOCK_EXPIRE_MILLIS_DEFAULT);
+	}
+
+	/**
 	 * 未ログインユーザ用共有ストアのロック有効時間(ミリ秒)を取得.
 	 * 処理が異常終了した場合にロックが残り続けないよう、この時間を過ぎたロックは無効とする。
 	 * @return ロック有効時間(ミリ秒)
