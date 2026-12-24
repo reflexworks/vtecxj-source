@@ -147,6 +147,45 @@ public class ReflexBigQueryManager implements BigQueryManager {
 			boolean addPrefixToFieldname, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 					throws IOException, TaggingException {
+		return postBq(feed, tableNames, async, addPrefixToFieldname, false,
+				auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * BDBに確定したEntryをBigQueryに登録する. (BDBQ用、同期処理)
+	 * updatedにはBDBの更新日時(Entryのupdated)を設定する。
+	 * @param feed Feed
+	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定.
+	 *                   キー:エンティティの第一階層名、値:BigQuery登録テーブル名
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	@Override
+	public void postBdbq(FeedBase feed, Map<String, String> tableNames,
+			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+					throws IOException, TaggingException {
+		postBq(feed, tableNames, false, false, true, auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * BigQueryにEntryを登録する.
+	 * @param feed Feed
+	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定.
+	 *                   キー:エンティティの第一階層名、値:BigQuery登録テーブル名
+	 * @param async 非同期の場合true、同期の場合false
+	 * @param addPrefixToFieldname フィールド名に接頭辞(第一階層)を付加する場合true
+	 * @param useBdbUpdated updatedにBDBの更新日時(Entryのupdated)を設定する場合true、
+	 *                      現在日時を設定する場合false
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return Future 同期の場合はnull
+	 */
+	private Future postBq(FeedBase feed, Map<String, String> tableNames, boolean async,
+			boolean addPrefixToFieldname, boolean useBdbUpdated, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+					throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		String accessLogUri = null;
 		if (isEnableAccessLog()) {
@@ -189,6 +228,8 @@ public class ReflexBigQueryManager implements BigQueryManager {
 				new LinkedHashMap<String, Map<String, Object>>();
 		// キー: URI、値: ID
 		Map<String, String> idMap = new HashMap<>();
+		// キー: URI、値: BigQueryのupdatedに設定するBDBの更新日時
+		Map<String, String> bdbUpdatedMap = new HashMap<>();
 		IllegalParameterException tmpE = null;
 		int bqCnt = 0;
 		for (EntryBase entry : feed.entry) {
@@ -199,6 +240,9 @@ public class ReflexBigQueryManager implements BigQueryManager {
 				valuesMap.put(uri, values);
 				if (!StringUtils.isBlank(entry.id)) {
 					idMap.put(uri, entry.id);
+				}
+				if (useBdbUpdated) {
+					bdbUpdatedMap.put(uri, BigQueryUtil.convertBdbUpdated(entry.updated));
 				}
 				bqCnt++;
 			} catch (IllegalParameterException e) {
@@ -237,6 +281,7 @@ public class ReflexBigQueryManager implements BigQueryManager {
 		for (Map.Entry<String, Map<String, Object>> mapEntry : valuesMap.entrySet()) {
 			String uri = mapEntry.getKey();
 			String id = idMap.get(uri);
+			String updatedStr = bdbUpdatedMap.getOrDefault(uri, nowStr);
 			Map<String, Object> values = mapEntry.getValue();
 			for (Map.Entry<String, Object> valuesMapEntry : values.entrySet()) {
 				String tableFieldName = valuesMapEntry.getKey();
@@ -255,7 +300,7 @@ public class ReflexBigQueryManager implements BigQueryManager {
 				// テーブル定義を元に登録データオブジェクトを作成
 				TableDefinition tableDefinition = table.getTableDefinition();
 				RowToInsert rowToInsert = createRowToInsert(tableDefinition, tableFieldName,
-						uri, value, nowStr, id, fieldMapper, addPrefixToFieldname);
+						uri, value, updatedStr, id, fieldMapper, addPrefixToFieldname);
 
 				List<RowToInsert> rowToInserts = rowToInsertsMap.get(tableFieldName);
 				if (rowToInserts == null) {
@@ -372,6 +417,46 @@ public class ReflexBigQueryManager implements BigQueryManager {
 			ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 					throws IOException, TaggingException {
+		return deleteBq(uris, null, tableNames, async, auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * BDBから削除したEntryの削除データをBigQueryに登録する. (BDBQ用、同期処理)
+	 * updatedにはBDBの削除日時を設定する。
+	 * @param uris 削除キーリスト
+	 * @param deletedTimes BDBの削除日時。キー:削除したEntryのキー、値:削除日時。
+	 *                     値がない場合は現在日時とする。
+	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定.
+	 *                   キー:エンティティの第一階層名、値:BigQuery登録テーブル名
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	@Override
+	public void deleteBdbq(String[] uris, Map<String, String> deletedTimes,
+			Map<String, String> tableNames, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+					throws IOException, TaggingException {
+		deleteBq(uris, deletedTimes, tableNames, false, auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * BigQueryに削除データを登録する.
+	 * @param uris 削除キーリスト
+	 * @param deletedTimes BDBの削除日時。キー:削除したEntryのキー、値:削除日時。
+	 *                     指定がない場合、updatedは現在日時とする。
+	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定.
+	 *                   キー:エンティティの第一階層名、値:BigQuery登録テーブル名
+	 * @param async 非同期の場合true、同期の場合false
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return Future 同期の場合はnull
+	 */
+	private Future deleteBq(String[] uris, Map<String, String> deletedTimes,
+			Map<String, String> tableNames, boolean async, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+					throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 
 		// サービスの設定チェック
@@ -452,7 +537,7 @@ public class ReflexBigQueryManager implements BigQueryManager {
 		}
 
 		// 現在日時
-		Date now = new Date();
+		String nowStr = BigQueryUtil.convertDateForBigquery(new Date());
 
 		// 削除データを作成
 		// キー: テーブル名、値: BigQuery登録行リスト
@@ -463,7 +548,11 @@ public class ReflexBigQueryManager implements BigQueryManager {
 			List<String> keys = mapEntry.getValue();
 			List<RowToInsert> rowToInserts = new ArrayList<RowToInsert>();
 			for (String key : keys) {
-				RowToInsert rowToInsert = createRowToInsertForDelete(key, now);
+				String updatedStr = nowStr;
+				if (deletedTimes != null) {
+					updatedStr = BigQueryUtil.convertBdbUpdated(deletedTimes.get(key));
+				}
+				RowToInsert rowToInsert = createRowToInsertForDelete(key, updatedStr);
 				rowToInserts.add(rowToInsert);
 			}
 			rowToInsertsMap.put(tableName, rowToInserts);
@@ -1505,14 +1594,14 @@ public class ReflexBigQueryManager implements BigQueryManager {
 	 * @param tableFieldName テーブルフィールド名
 	 * @param uri URI
 	 * @param value Entry第一階層オブジェクト
-	 * @param nowStr 現在日時文字列
+	 * @param updatedStr updatedに設定する日時文字列
 	 * @param id ID
 	 * @param fieldMapper FieldMapper
 	 * @param addPrefixToFieldname フィールド名に接頭辞(第一階層)を付加する場合true
 	 * @return 登録レコード
 	 */
 	private RowToInsert createRowToInsert(TableDefinition tableDefinition,
-			String tableFieldName, String uri, Object value, String nowStr, String id,
+			String tableFieldName, String uri, Object value, String updatedStr, String id,
 			FieldMapper fieldMapper, boolean addPrefixToFieldname) {
 		Schema schema = tableDefinition.getSchema();
 		FieldList bqFieldList = schema.getFields();
@@ -1533,7 +1622,7 @@ public class ReflexBigQueryManager implements BigQueryManager {
 			if (BigQueryConst.BQFIELD_KEY.equals(bqFieldName)) {
 				val = uri;
 			} else if (BigQueryConst.BQFIELD_UPDATED.equals(bqFieldName)) {
-				val = nowStr;
+				val = updatedStr;
 			} else if (BigQueryConst.BQFIELD_DELETED.equals(bqFieldName)) {
 				val = false;
 			} else if (BigQueryConst.BQFIELD_ID.equals(bqFieldName)) {
@@ -1615,16 +1704,16 @@ public class ReflexBigQueryManager implements BigQueryManager {
 	/**
 	 * 削除データ登録レコードを生成
 	 * @param uri URI
-	 * @param now 現在日時
+	 * @param updatedStr updatedに設定する日時文字列
 	 * @return 削除データ登録レコード
 	 */
-	private RowToInsert createRowToInsertForDelete(String uri, Date now) {
+	private RowToInsert createRowToInsertForDelete(String uri, String updatedStr) {
 		Map<String, Object> cols = new HashMap<String, Object>();
 		// 追加項目のセット内容
 		// key: キー
 		cols.put(BigQueryConst.BQFIELD_KEY, uri);
-		// updated: 現在日時
-		cols.put(BigQueryConst.BQFIELD_UPDATED, BigQueryUtil.convertDateForBigquery(now));
+		// updated: 削除日時
+		cols.put(BigQueryConst.BQFIELD_UPDATED, updatedStr);
 		// deleted: true (削除)
 		cols.put(BigQueryConst.BQFIELD_DELETED, true);
 

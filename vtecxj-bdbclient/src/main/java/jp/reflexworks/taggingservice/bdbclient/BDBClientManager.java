@@ -30,12 +30,15 @@ import jp.reflexworks.taggingservice.api.ReflexResponse;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.blogic.AclBlogic;
+import jp.reflexworks.taggingservice.blogic.BdbqOutbox;
+import jp.reflexworks.taggingservice.blogic.BigQueryBdbqConst;
 import jp.reflexworks.taggingservice.conn.ConnectionInfoImpl;
 import jp.reflexworks.taggingservice.context.ReflexContextUtil;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.EntryDuplicatedException;
 import jp.reflexworks.taggingservice.exception.IllegalParameterException;
 import jp.reflexworks.taggingservice.exception.NoExistingEntryException;
+import jp.reflexworks.taggingservice.exception.OptimisticLockingException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.index.UpdateIndexRequester;
 import jp.reflexworks.taggingservice.migrate.BDBClientMaintenanceManager;
@@ -220,6 +223,21 @@ public class BDBClientManager implements DatastoreManager {
 			String originalServiceName, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return post(feed, parentUri, ext, originalServiceName, null, auth,
+				requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 登録処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	@Override
+	public List<UpdatedInfo> post(FeedBase feed, String parentUri, String ext,
+			String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 
 		boolean isFailed = false;
@@ -325,8 +343,8 @@ public class BDBClientManager implements DatastoreManager {
 				// リトライを考慮しコピーしたもので処理する。
 				FeedBase tmpFeed = TaggingEntryUtil.copyFeed(feed, mapper);
 				try {
-					return updateManager.update(tmpFeed.entry, flgs, true,
-							originalServiceName, auth, requestInfo, connectionInfo);
+					return updateWithOutbox(updateManager, tmpFeed.entry, flgs, null, true,
+							originalServiceName, outbox, auth, requestInfo, connectionInfo);
 
 				} catch (IOException e) {
 					// リトライ判定、入力エラー判定
@@ -374,6 +392,21 @@ public class BDBClientManager implements DatastoreManager {
 	 */
 	public List<UpdatedInfo> put(FeedBase feed, String parentUri,
 			boolean updateAllIndex, String originalServiceName, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		return put(feed, parentUri, updateAllIndex, originalServiceName, null, auth,
+				requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 更新処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	@Override
+	public List<UpdatedInfo> put(FeedBase feed, String parentUri,
+			boolean updateAllIndex, String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
@@ -527,8 +560,8 @@ public class BDBClientManager implements DatastoreManager {
 				// リトライを考慮しコピーしたもので処理する。
 				FeedBase tmpFeed = TaggingEntryUtil.copyFeed(feed, mapper);
 				try {
-					return updateManager.update(tmpFeed.entry, flgs, increments, false,
-							originalServiceName, null, auth, requestInfo, connectionInfo);
+					return updateWithOutbox(updateManager, tmpFeed.entry, flgs, increments, false,
+							originalServiceName, outbox, auth, requestInfo, connectionInfo);
 
 				} catch (IOException e) {
 					// リトライ判定、入力エラー判定
@@ -574,6 +607,20 @@ public class BDBClientManager implements DatastoreManager {
 	 */
 	public List<UpdatedInfo> delete(List<String> uriAndRevisions,
 			String originalServiceName, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		return delete(uriAndRevisions, originalServiceName, null, auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 削除処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	@Override
+	public List<UpdatedInfo> delete(List<String> uriAndRevisions,
+			String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
@@ -662,8 +709,8 @@ public class BDBClientManager implements DatastoreManager {
 				List<EntryBase> tmpEntries = TaggingEntryUtil.copyEntries(entries,
 						mapper);
 				try {
-					return updateManager.update(tmpEntries, flgs, false,
-							originalServiceName, auth, requestInfo, connectionInfo);
+					return updateWithOutbox(updateManager, tmpEntries, flgs, null, false,
+							originalServiceName, outbox, auth, requestInfo, connectionInfo);
 
 				} catch (IOException e) {
 					// リトライ判定、入力エラー判定
@@ -687,6 +734,80 @@ public class BDBClientManager implements DatastoreManager {
 		}
 		// 通らない
 		throw new IllegalStateException("The code that should not pass.");
+	}
+
+	/**
+	 * 更新処理.
+	 * outboxの指定がある場合、更新Entryと同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は利用者の更新内容ではないため、ACLチェック・更新件数チェックの後に追加する。
+	 * @param updateManager 更新処理クラス
+	 * @param entries Entryリスト
+	 * @param flgs 処理区分リスト。添字はEntryリストに紐づく。
+	 * @param increments 加算フラグリスト。nullの場合は加算なし。
+	 * @param isPost POSTの場合true
+	 * @param originalServiceName 元のサービス名
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 更新情報。配送待ち記録は含まない。
+	 */
+	private List<UpdatedInfo> updateWithOutbox(BDBClientUpdateManager updateManager,
+			List<EntryBase> entries, List<OperationType> flgs, List<Boolean> increments,
+			boolean isPost, String originalServiceName, BdbqOutbox outbox,
+			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		if (outbox == null) {
+			return updateManager.update(entries, flgs, increments, isPost,
+					originalServiceName, null, auth, requestInfo, connectionInfo);
+		}
+
+		// 親階層が存在しないと更新全体がエラーになるため、先に登録しておく。
+		createOutboxFolder(auth, requestInfo, connectionInfo);
+
+		// 記録のキーは呼び出し(リトライ)ごとに異なる。
+		// (コミット後に応答だけ失われてリトライした場合に、キー重複エラーとしないため)
+		EntryBase outboxEntry = outbox.createEntry(entries, flgs, auth.getServiceName());
+		List<EntryBase> tmpEntries = new ArrayList<>(entries);
+		tmpEntries.add(outboxEntry);
+		List<OperationType> tmpFlgs = new ArrayList<>(flgs);
+		tmpFlgs.add(OperationType.INSERT);
+
+		// incrementsは範囲外の添字を加算なしと扱うため、記録の分の追加は不要。
+		List<UpdatedInfo> updatedInfos = updateManager.update(tmpEntries, tmpFlgs, increments,
+				isPost, originalServiceName, null, auth, requestInfo, connectionInfo);
+		outbox.addCommitted(updatedInfos.get(entries.size()).getUpdEntry());
+		// 末尾の配送待ち記録を除く
+		return new ArrayList<>(updatedInfos.subList(0, entries.size()));
+	}
+
+	/**
+	 * BDBQの配送待ち記録の格納フォルダが存在しない場合、登録する.
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	private void createOutboxFolder(ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		BDBClientRetrieveManager retrieveManager = new BDBClientRetrieveManager();
+		EntryBase folderEntry = retrieveManager.getEntryBySystem(BigQueryBdbqConst.URI_BDBQ,
+				true, auth, requestInfo, connectionInfo);
+		int numRetries = BDBRequesterUtil.getBDBRequestRetryCount();
+		int waitMillis = BDBRequesterUtil.getBDBRequestRetryWaitmillis();
+		for (int r = 0; folderEntry == null && r <= numRetries; r++) {
+			try {
+				EntryBase entry = TaggingEntryUtil.createEntry(auth.getServiceName());
+				entry.setMyUri(BigQueryBdbqConst.URI_BDBQ);
+				new SystemContext(auth, requestInfo, connectionInfo).post(entry);
+			} catch (EntryDuplicatedException | OptimisticLockingException e) {
+				// 別のスレッドで登録済み、または登録中
+				BDBClientUtil.sleep(waitMillis + r * 10);
+			}
+			// キャッシュを使用せず検索し直す
+			folderEntry = retrieveManager.getEntryBySystem(BigQueryBdbqConst.URI_BDBQ,
+					false, auth, requestInfo, connectionInfo);
+		}
 	}
 
 	/**
@@ -1533,6 +1654,21 @@ public class BDBClientManager implements DatastoreManager {
 			boolean updateAllIndex, String originalServiceName, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return bulkPut(feed, parentUri, async, updateAllIndex, originalServiceName, null, auth,
+				requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 一括更新処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	@Override
+	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, String parentUri, boolean async,
+			boolean updateAllIndex, String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		List<Future<List<UpdatedInfo>>> futures = new ArrayList<>();
 
@@ -1545,7 +1681,7 @@ public class BDBClientManager implements DatastoreManager {
 			if (tmpFeed.entry.size() >= limit) {
 				// 非同期処理
 				BDBClientPutCallable callable = new BDBClientPutCallable(
-						tmpFeed, parentUri, updateAllIndex, originalServiceName);
+						tmpFeed, parentUri, updateAllIndex, originalServiceName, outbox);
 				Future<List<UpdatedInfo>> future = (Future<List<UpdatedInfo>>)TaskQueueUtil.addTask(
 						callable, 0, auth, requestInfo, connectionInfo);
 				futures.add(future);
@@ -1557,7 +1693,7 @@ public class BDBClientManager implements DatastoreManager {
 		if (!tmpFeed.entry.isEmpty()) {
 			// 非同期処理
 			BDBClientPutCallable callable = new BDBClientPutCallable(
-					tmpFeed, parentUri, updateAllIndex, originalServiceName);
+					tmpFeed, parentUri, updateAllIndex, originalServiceName, outbox);
 			Future<List<UpdatedInfo>> future = (Future<List<UpdatedInfo>>)TaskQueueUtil.addTask(
 					callable, 0, auth, requestInfo, connectionInfo);
 			futures.add(future);

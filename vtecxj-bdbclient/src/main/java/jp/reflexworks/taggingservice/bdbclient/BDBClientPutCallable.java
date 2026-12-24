@@ -11,6 +11,7 @@ import jp.reflexworks.taggingservice.api.ConnectionInfo;
 import jp.reflexworks.taggingservice.api.ReflexAuthentication;
 import jp.reflexworks.taggingservice.api.ReflexContext;
 import jp.reflexworks.taggingservice.api.RequestInfo;
+import jp.reflexworks.taggingservice.blogic.BdbqOutbox;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.model.UpdatedInfo;
@@ -33,6 +34,8 @@ public class BDBClientPutCallable extends ReflexCallable<List<UpdatedInfo>> {
 	private boolean updateAllIndex;
 	/** 元のサービス名 */
 	private String originalServiceName;
+	/** BDBQの配送待ち記録。記録しない場合null。 */
+	private BdbqOutbox outbox;
 
 	/** ロガー. */
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -43,13 +46,15 @@ public class BDBClientPutCallable extends ReflexCallable<List<UpdatedInfo>> {
 	 * @param parentUri 親URI。自動採番登録時に使用。
 	 * @param updateAllIndex インデックスをすべて更新するオプション
 	 * @param originalServiceName 元のサービス名
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
 	 */
 	public BDBClientPutCallable(FeedBase feed, String parentUri,
-			boolean updateAllIndex, String originalServiceName) {
+			boolean updateAllIndex, String originalServiceName, BdbqOutbox outbox) {
 		this.feed = feed;
 		this.parentUri = parentUri;
 		this.updateAllIndex = updateAllIndex;
 		this.originalServiceName = originalServiceName;
+		this.outbox = outbox;
 	}
 
 	/**
@@ -75,7 +80,7 @@ public class BDBClientPutCallable extends ReflexCallable<List<UpdatedInfo>> {
 		for (int r = 0; r <= numRetries; r++) {
 			try {
 				updatedInfos = datastoreManager.put(feed, parentUri, updateAllIndex,
-						originalServiceName, auth, requestInfo, connectionInfo);
+						originalServiceName, outbox, auth, requestInfo, connectionInfo);
 				break;
 
 			} catch (IOException e) {

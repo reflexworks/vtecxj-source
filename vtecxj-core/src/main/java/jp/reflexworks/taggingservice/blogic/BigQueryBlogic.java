@@ -3,9 +3,11 @@ package jp.reflexworks.taggingservice.blogic;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -21,10 +23,12 @@ import jp.reflexworks.taggingservice.api.ReflexAuthentication;
 import jp.reflexworks.taggingservice.api.ReflexContext;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.api.RequestParam;
+import jp.reflexworks.taggingservice.context.TaggingContext;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.InvalidServiceSettingException;
 import jp.reflexworks.taggingservice.exception.NoExistingEntryException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
+import jp.reflexworks.taggingservice.model.RequestParamInfo;
 import jp.reflexworks.taggingservice.model.UpdatedInfo;
 import jp.reflexworks.taggingservice.plugin.BigQueryManager;
 import jp.reflexworks.taggingservice.sys.SystemContext;
@@ -33,6 +37,7 @@ import jp.reflexworks.taggingservice.util.CheckUtil;
 import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.sourceforge.reflex.util.DateUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
@@ -219,11 +224,12 @@ public class BigQueryBlogic {
 		ConnectionInfo connectionInfo = reflexContext.getConnectionInfo();
 
 		// まずBDBに登録
-		FeedBase retFeed = reflexContext.post(feed, parentUri);
+		BdbqOutbox outbox = new BdbqOutbox(tableNames);
+		FeedBase retFeed = post(feed, parentUri, outbox, reflexContext);
 		
 		// 次にBigQueryに非同期で登録
-		BigQueryBdbqCallable callable = new BigQueryBdbqCallable(retFeed,
-				tableNames);
+		BigQueryBdbqCallable callable = new BigQueryBdbqCallable(retFeed, null,
+				tableNames, outbox);
 		TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
 		
 		return retFeed;
@@ -302,11 +308,6 @@ public class BigQueryBlogic {
 	FeedBase putBdbqProc(FeedBase feed, String parentUri, Map<String, String> tableNames, 
 			ReflexContext reflexContext)
 	throws IOException, TaggingException {
-		ReflexAuthentication auth = reflexContext.getAuth();
-		String serviceName = auth.getServiceName();
-		RequestInfo requestInfo = reflexContext.getRequestInfo();
-		ConnectionInfo connectionInfo = reflexContext.getConnectionInfo();
-		
 		// 「登録・更新」か「削除」かの判定を先に行っておく。
 		// reflexContext.put を実行すると、idの"_delete"は削除されてしまうため。
 		List<Boolean> isPostList = new ArrayList<>();
@@ -323,7 +324,8 @@ public class BigQueryBlogic {
 		}
 
 		// まずBDBのエントリーを更新
-		FeedBase retFeed = reflexContext.put(feed, parentUri);
+		BdbqOutbox outbox = new BdbqOutbox(tableNames);
+		FeedBase retFeed = put(feed, parentUri, outbox, reflexContext);
 		
 		// 処理エントリーを「登録・更新」と「削除」に分ける
 		List<EntryBase> updateEntries = new ArrayList<>();
@@ -342,19 +344,7 @@ public class BigQueryBlogic {
 		}
 		
 		// 次にBigQueryに非同期で登録
-		if (!updateEntries.isEmpty()) {
-			FeedBase postBqFeed = TaggingEntryUtil.createFeed(serviceName);
-			postBqFeed.entry = updateEntries;
-			BigQueryBdbqCallable callable = new BigQueryBdbqCallable(postBqFeed,
-					tableNames);
-			TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
-		}
-		if (!deleteKeys.isEmpty()) {
-			String[] uris = deleteKeys.toArray(new String[0]);
-			BigQueryBdbqCallable callable = new BigQueryBdbqCallable(uris,
-					tableNames);
-			TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
-		}
+		addBdbqTask(updateEntries, deleteKeys, tableNames, outbox, reflexContext);
 		
 		return retFeed;
 	}
@@ -415,18 +405,108 @@ public class BigQueryBlogic {
 		if (uris != null && uris.length > 0) {
 			uriList = Arrays.asList(uris);
 		}
-		FeedBase retFeed = reflexContext.delete(uriList);
+		BdbqOutbox outbox = new BdbqOutbox(tableNames);
+		FeedBase retFeed = delete(uriList, outbox, reflexContext);
 		
 		// 次にBigQueryに非同期で削除データ登録
-		BigQueryBdbqCallable callable = new BigQueryBdbqCallable(uris,
-				tableNames);
+		BigQueryBdbqCallable callable = new BigQueryBdbqCallable(null, uris,
+				tableNames, outbox);
 		TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
 		
 		return retFeed;
 	}
 
 	/**
-	 * BDBQリトライチェック
+	 * BigQueryへの登録・削除データ登録を非同期で行う.
+	 * 配送待ち記録は両方が成功した場合に削除するため、1つのタスクで処理する。
+	 * @param updateEntries 登録・更新Entryリスト
+	 * @param deleteKeys 削除キーリスト
+	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定
+	 * @param outbox 配送待ち記録
+	 * @param reflexContext ReflexContext
+	 */
+	private void addBdbqTask(List<EntryBase> updateEntries, List<String> deleteKeys,
+			Map<String, String> tableNames, BdbqOutbox outbox, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		if (updateEntries.isEmpty() && deleteKeys.isEmpty()) {
+			return;
+		}
+		FeedBase postBqFeed = null;
+		if (!updateEntries.isEmpty()) {
+			postBqFeed = TaggingEntryUtil.createFeed(reflexContext.getServiceName());
+			postBqFeed.entry = updateEntries;
+		}
+		String[] uris = null;
+		if (!deleteKeys.isEmpty()) {
+			uris = deleteKeys.toArray(new String[0]);
+		}
+		BigQueryBdbqCallable callable = new BigQueryBdbqCallable(postBqFeed, uris,
+				tableNames, outbox);
+		TaskQueueUtil.addTask(callable, 0, reflexContext.getAuth(),
+				reflexContext.getRequestInfo(), reflexContext.getConnectionInfo());
+	}
+
+	// 以下のBDB更新メソッドは、更新と同じトランザクションで配送待ち記録を登録する。
+	// 独自のReflexContext実装(TaggingContextを継承しないもの)の場合は記録を登録できないため、
+	// 通常の更新を行う。この場合、BigQueryへの登録失敗時に記録を登録する。(BigQueryBdbqCallable)
+
+	/**
+	 * BDB登録
+	 */
+	private FeedBase post(FeedBase feed, String parentUri, BdbqOutbox outbox,
+			ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		if (reflexContext instanceof TaggingContext taggingContext) {
+			return taggingContext.post(feed,
+					new RequestParamInfo(parentUri, reflexContext.getServiceName()),
+					null, null, outbox);
+		}
+		return reflexContext.post(feed, parentUri);
+	}
+
+	/**
+	 * BDB更新
+	 */
+	private FeedBase put(FeedBase feed, String parentUri, BdbqOutbox outbox,
+			ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		if (reflexContext instanceof TaggingContext taggingContext) {
+			return taggingContext.put(feed,
+					new RequestParamInfo(parentUri, reflexContext.getServiceName()),
+					null, null, outbox);
+		}
+		return reflexContext.put(feed, parentUri);
+	}
+
+	/**
+	 * BDB一括更新
+	 */
+	private List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, String parentUri,
+			boolean async, BdbqOutbox outbox, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		if (reflexContext instanceof TaggingContext taggingContext) {
+			return taggingContext.bulkPut(feed,
+					new RequestParamInfo(parentUri, reflexContext.getServiceName()),
+					async, null, null, outbox);
+		}
+		return reflexContext.bulkPut(feed, parentUri, async);
+	}
+
+	/**
+	 * BDB削除
+	 */
+	private FeedBase delete(List<String> uris, BdbqOutbox outbox, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		if (reflexContext instanceof TaggingContext taggingContext) {
+			return taggingContext.delete(uris, null, null, outbox);
+		}
+		return reflexContext.delete(uris);
+	}
+
+	/**
+	 * BDBQリトライチェック.
+	 * 配送待ち記録が残っている場合、BigQueryへ登録する。
+	 * 送信中の記録を対象としないよう、登録から一定時間が経過した記録のみ処理する。
 	 * @param systemContext SystemContext
 	 */
 	public void checkRetryBdbq(SystemContext systemContext) 
@@ -435,6 +515,10 @@ public class BigQueryBlogic {
 		// 1件失敗しても他のエントリーのリトライは継続し、最後に最初のエラーをスローする。
 		Exception firstException = null;
 		String cursorStr = null;
+		Date checkDate = DateUtil.addTime(new Date(), 0, 0, 0, 0,
+				0 - BigQueryBdbqConst.RETRY_GRACE_MIN, 0, 0);
+		String checkDateStr = DateUtil.getDateTimeMillisec(checkDate,
+				TimeZone.getDefault().getID());
 		do {
 			String requestUri = TaggingEntryUtil.addCursorToUri(BigQueryBdbqConst.URI_BDBQ, cursorStr);
 			FeedBase feed = systemContext.getFeed(requestUri);
@@ -442,6 +526,9 @@ public class BigQueryBlogic {
 
 			if (TaggingEntryUtil.isExistData(feed)) {
 				for (EntryBase entry : feed.entry) {
+					if (!isRetryTarget(entry.updated, checkDateStr)) {
+						continue;
+					}
 					try {
 						retryBdbq(entry, systemContext);
 					} catch (IOException | TaggingException | RuntimeException e) {
@@ -470,16 +557,15 @@ public class BigQueryBlogic {
 		}
 	}
 	
-	// BigQueryへの登録または削除処理でエラーが発生した場合、
-	// キー(id)とtableNamesをBDBに登録しておく。
-	// BDBQエラーエントリー
-	//   * キー: /_bdbq/{自動採番}
-	//   * link 
-	//       _$hrefにキー
-	//       _$typeに登録/削除区分
-	//   * categoryにtableNamesリスト
-	//       _$scheme: スキーマ第一階層名
-	//       _$label: テーブル名
+	/**
+	 * 配送待ち記録が再送対象かどうか.
+	 * @param updated 記録の更新日時
+	 * @param checkDateStr 比較時刻文字列
+	 * @return 記録の更新日時が比較時刻以前の場合true
+	 */
+	static boolean isRetryTarget(String updated, String checkDateStr) {
+		return updated == null || updated.compareTo(checkDateStr) <= 0;
+	}
 
 	/**
 	 * BDBデータをBigQueryへ登録するリトライ処理
@@ -535,13 +621,14 @@ public class BigQueryBlogic {
 		if (!postEntryList.isEmpty()) {
 			FeedBase feed = TaggingEntryUtil.createFeed(serviceName);
 			feed.entry = postEntryList;
-			manager.postBq(feed, tableNames, false, false, 
-					auth, requestInfo, connectionInfo);
+			manager.postBdbq(feed, tableNames, auth, requestInfo, connectionInfo);
 		}
 		if (!deleteUriList.isEmpty()) {
 			String[] uris = deleteUriList.toArray(new String[0]);
+			Map<String, String> deletedTimes = BdbqOutbox.getDeletedTimes(bdbqEntry);
 			try {
-				manager.deleteBq(uris, tableNames, false, auth, requestInfo, connectionInfo);
+				manager.deleteBdbq(uris, deletedTimes, tableNames,
+						auth, requestInfo, connectionInfo);
 			} catch (NoExistingEntryException e) {
 				// BigQueryで削除済み、または対象データなし。
 				// 一括処理では1件の削除済みで他のキーも削除されないため、1件ずつ削除する。
@@ -550,7 +637,7 @@ public class BigQueryBlogic {
 				} else {
 					for (String uri : uris) {
 						try {
-							manager.deleteBq(new String[]{uri}, tableNames, false,
+							manager.deleteBdbq(new String[]{uri}, deletedTimes, tableNames,
 									auth, requestInfo, connectionInfo);
 						} catch (NoExistingEntryException ue) {
 							logger.info("[retryBdbq] bigquery data is already deleted or nothing. " + ue.getMessage());
@@ -561,7 +648,7 @@ public class BigQueryBlogic {
 		}
 
 		// BDBQリトライ情報の削除
-		systemContext.delete(bdbqEntry.getMyUri());
+		BdbqOutbox.deleteEntries(List.of(bdbqEntry.getMyUri()), systemContext);
 	}
 	
 	/**
@@ -637,17 +724,20 @@ public class BigQueryBlogic {
 		bqManager.checkBq(checkFeed, auth, requestInfo, connectionInfo);
 
 		// まずBDBのエントリーを更新
-		List<Future<List<UpdatedInfo>>> futures = reflexContext.bulkPut(feed, parentUri, async);
+		BdbqOutbox outbox = new BdbqOutbox(tableNames);
+		List<Future<List<UpdatedInfo>>> futures = bulkPut(feed, parentUri, async,
+				outbox, reflexContext);
 		
 		// BigQueryに登録または削除
 		if (async) {
 			// BDBの更新処理結果を非同期で確認し、BigQuery更新処理
-			BigQueryBulkBdbqCallable callable = new BigQueryBulkBdbqCallable(futures, tableNames);
+			BigQueryBulkBdbqCallable callable = new BigQueryBulkBdbqCallable(futures, tableNames,
+					outbox);
 			TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
 
 		} else {
 			// BDBの更新処理結果を同期で確認し、BigQuery更新処理
-			bulkPutBqProc(futures, tableNames, reflexContext);
+			bulkPutBqProc(futures, tableNames, outbox, reflexContext);
 		}
 		
 		return futures;
@@ -658,15 +748,13 @@ public class BigQueryBlogic {
 	 * @param futures bulkPutでのBDB更新結果
 	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定.
 	 *                   キー:エンティティの第一階層名、値:BigQuery登録テーブル名
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
 	 * @param reflexContext ReflexContext
 	 */
 	void bulkPutBqProc(List<Future<List<UpdatedInfo>>> futures, Map<String, String> tableNames, 
-			ReflexContext reflexContext) 
+			BdbqOutbox outbox, ReflexContext reflexContext) 
 	throws IOException, TaggingException {
-		String serviceName = reflexContext.getServiceName();
-		ReflexAuthentication auth = reflexContext.getAuth();
 		RequestInfo requestInfo = reflexContext.getRequestInfo();
-		ConnectionInfo connectionInfo = reflexContext.getConnectionInfo();
 
 		// 処理エントリーを「登録・更新」と「削除」に分ける
 		List<EntryBase> updateEntries = new ArrayList<>();
@@ -732,19 +820,7 @@ public class BigQueryBlogic {
 		}
 		
 		// 次にBigQueryに非同期で登録
-		if (!updateEntries.isEmpty()) {
-			FeedBase postBqFeed = TaggingEntryUtil.createFeed(serviceName);
-			postBqFeed.entry = updateEntries;
-			BigQueryBdbqCallable callable = new BigQueryBdbqCallable(postBqFeed,
-					tableNames);
-			TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
-		}
-		if (!deleteKeys.isEmpty()) {
-			String[] uris = deleteKeys.toArray(new String[0]);
-			BigQueryBdbqCallable callable = new BigQueryBdbqCallable(uris,
-					tableNames);
-			TaskQueueUtil.addTask(callable, 0, auth, requestInfo, connectionInfo);
-		}
+		addBdbqTask(updateEntries, deleteKeys, tableNames, outbox, reflexContext);
 		
 		// エラーの場合は1件のみスローする
 		if (er != null) {

@@ -22,6 +22,8 @@ public class BigQueryBulkBdbqCallable extends ReflexCallable<Boolean> {
 	private List<Future<List<UpdatedInfo>>> futures;
 	/** エンティティの第一階層と異なる名前をテーブル名にする場合に指定 */
 	private Map<String, String> tableNames;
+	/** 配送待ち記録 */
+	private BdbqOutbox outbox;
 
 	/** ロガー. */
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -30,10 +32,13 @@ public class BigQueryBulkBdbqCallable extends ReflexCallable<Boolean> {
 	 * 登録時のコンストラクタ
 	 * @param futures BDB更新Futures
 	 * @param tableNames エンティティの第一階層と異なる名前をテーブル名にする場合に指定
+	 * @param outbox 配送待ち記録
 	 */
-	public BigQueryBulkBdbqCallable(List<Future<List<UpdatedInfo>>> futures, Map<String, String> tableNames) {
+	public BigQueryBulkBdbqCallable(List<Future<List<UpdatedInfo>>> futures, Map<String, String> tableNames,
+			BdbqOutbox outbox) {
 		this.futures = futures;
 		this.tableNames = tableNames;
+		this.outbox = outbox;
 	}
 
 	/**
@@ -43,7 +48,7 @@ public class BigQueryBulkBdbqCallable extends ReflexCallable<Boolean> {
 	public Boolean call() throws IOException, TaggingException {
 		ReflexContext reflexContext = (ReflexContext)getReflexContext();
 		BigQueryBlogic blogic = new BigQueryBlogic();
-		blogic.bulkPutBqProc(futures, tableNames, reflexContext);
+		blogic.bulkPutBqProc(futures, tableNames, outbox, reflexContext);
 		return true;
 	}
 

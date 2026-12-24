@@ -432,6 +432,12 @@ public class ProviderServlet extends ReflexServletBase {
 				boolean async = param.getOption(ProviderConst.PARAM_ASYNC) != null;
 				Map<String, String> tableNames = ProviderUtil.getBqTables(feed);
 				retObj = reflexContext.postBdbq(feed, parentUri, tableNames, async);
+				if (async) {
+					// 非同期処理の場合
+					retObj = createMessageFeed(msgManager.getMsgAccept(serviceName), serviceName);
+					// ステータスはAccepted.
+					status = HttpStatus.SC_ACCEPTED;
+				}
 
 			} else if (param.getOption(ProviderConst.PARAM_SENDMAIL) != null) {
 				// メール送信
@@ -813,9 +819,17 @@ public class ProviderServlet extends ReflexServletBase {
 				boolean async = param.getOption(ProviderConst.PARAM_ASYNC) != null;
 				boolean bulk = param.getOption(ProviderConst.PARAM_BULK) != null;
 				if (bulk) {
-					retObj = reflexContext.bulkPutBdbq(feed, param.getUri(), tableNames, async);
+					// 大量データを想定しているため、更新したEntryは返さずメッセージを返す。
+					reflexContext.bulkPutBdbq(feed, param.getUri(), tableNames, async);
+					retObj = createMessageFeed(msgManager.getMsgPut(serviceName), serviceName);
 				} else {
 					retObj = reflexContext.putBdbq(feed, param.getUri(), tableNames, async);
+				}
+				if (async) {
+					// 非同期処理の場合
+					retObj = createMessageFeed(msgManager.getMsgAccept(serviceName), serviceName);
+					// ステータスはAccepted.
+					status = HttpStatus.SC_ACCEPTED;
 				}
 
 			} else if (param.getOption(RequestParam.PARAM_SIGNATURE) != null) {
@@ -1149,6 +1163,12 @@ public class ProviderServlet extends ReflexServletBase {
 				Map<String, String> tableNames = ProviderUtil.getBqTables(feed);
 				boolean async = param.getOption(ProviderConst.PARAM_ASYNC) != null;
 				retObj = reflexContext.deleteBdbq(uris, tableNames, async);
+				if (async) {
+					// 非同期処理の場合
+					retObj = createMessageFeed(msgManager.getMsgAccept(serviceName), serviceName);
+					// ステータスはAccepted.
+					status = HttpStatus.SC_ACCEPTED;
+				}
 
 			} else if (param.getOption(RequestParam.PARAM_SIGNATURE) != null) {
 				// 署名削除
