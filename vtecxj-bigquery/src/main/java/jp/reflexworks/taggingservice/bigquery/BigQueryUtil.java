@@ -30,6 +30,7 @@ import jp.reflexworks.taggingservice.exception.ConnectionException;
 import jp.reflexworks.taggingservice.exception.IllegalParameterException;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.sourceforge.reflex.util.DateUtil;
+import jp.sourceforge.reflex.util.StringUtils;
 
 /**
  * BigQueryユーティリティ
@@ -668,6 +669,28 @@ public class BigQueryUtil {
 		return convertDateForBigquery(now) + DateUtil.getMicrosecondStr();
 	}
 	
+	/**
+	 * BDBの更新日時を、BigQueryのupdatedに設定する文字列に変換します.
+	 * <p>
+	 * BDBの更新日時はミリ秒までのため、マイクロ秒の3桁には現在時刻の値を付加する。
+	 * (再送により同じ内容の行が複数登録された場合に、updatedが最大の行を1行に絞るため)
+	 * </p>
+	 * @param bdbUpdated BDBの更新日時
+	 * @return yyyy-MM-dd HH:mm:ss.SSSSSS 形式の日時。BDBの更新日時がない場合は現在日時。
+	 */
+	public static String convertBdbUpdated(String bdbUpdated) {
+		if (StringUtils.isBlank(bdbUpdated)) {
+			return getNowByMicrosec();
+		}
+		try {
+			return convertDateForBigquery(DateUtil.getDate(bdbUpdated)) +
+					DateUtil.getMicrosecondStr();
+		} catch (ParseException e) {
+			logger.warn("[convertBdbUpdated] Invalid updated: " + bdbUpdated, e);
+			return getNowByMicrosec();
+		}
+	}
+
 	/**
 	 * BigQueryのフィールド名につける接頭辞を取得。接頭辞をつけない場合は空文字を返す。
 	 * @param tableFieldName テーブルとなるフィールド名

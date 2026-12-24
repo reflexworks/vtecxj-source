@@ -13,6 +13,7 @@ import jp.reflexworks.taggingservice.api.ReflexContext;
 import jp.reflexworks.taggingservice.api.ReflexRequest;
 import jp.reflexworks.taggingservice.api.ReflexResponse;
 import jp.reflexworks.taggingservice.api.RequestInfo;
+import jp.reflexworks.taggingservice.blogic.BdbqOutbox;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.model.UpdatedInfo;
 
@@ -40,6 +41,17 @@ public interface DatastoreManager extends SettingService {
 	throws IOException, TaggingException;
 
 	/**
+	 * 登録処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public List<UpdatedInfo> post(FeedBase feed, String parentUri, String ext,
+			String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException;
+
+	/**
 	 * 更新処理.
 	 * @param feed Feed
 	 * @param parentUri 親URI
@@ -52,6 +64,17 @@ public interface DatastoreManager extends SettingService {
 	 */
 	public List<UpdatedInfo> put(FeedBase feed, String parentUri,
 			boolean updateAllIndex, String originalServiceName, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException;
+
+	/**
+	 * 更新処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public List<UpdatedInfo> put(FeedBase feed, String parentUri,
+			boolean updateAllIndex, String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException;
 
@@ -70,6 +93,17 @@ public interface DatastoreManager extends SettingService {
 	throws IOException, TaggingException;
 
 	/**
+	 * 削除処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public List<UpdatedInfo> delete(List<String> ids, String originalServiceName, BdbqOutbox outbox,
+			ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException;
+
+	/**
 	 * 一括更新処理.
 	 * 指定されたFeedを一定数に区切って非同期並列更新を行う。
 	 * @param feed Feed
@@ -83,6 +117,17 @@ public interface DatastoreManager extends SettingService {
 	 */
 	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, String parentUri, boolean async,
 			boolean updateAllIndex, String originalServiceName, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException;
+
+	/**
+	 * 一括更新処理.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * 記録は戻り値に含まれない。その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, String parentUri, boolean async,
+			boolean updateAllIndex, String originalServiceName, BdbqOutbox outbox, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException;
 

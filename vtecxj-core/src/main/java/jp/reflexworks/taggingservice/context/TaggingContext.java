@@ -24,6 +24,7 @@ import jp.reflexworks.taggingservice.api.ReflexResponse;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.api.RequestParam;
 import jp.reflexworks.taggingservice.blogic.AllocateIdsBlogic;
+import jp.reflexworks.taggingservice.blogic.BdbqOutbox;
 import jp.reflexworks.taggingservice.blogic.BigQueryBlogic;
 import jp.reflexworks.taggingservice.blogic.CacheBlogic;
 import jp.reflexworks.taggingservice.blogic.ContentBlogic;
@@ -1300,6 +1301,17 @@ public class TaggingContext implements ReflexContext {
 	public FeedBase post(FeedBase feed, RequestParam param, 
 			String targetServiceName, String targetServiceKey)
 	throws IOException, TaggingException {
+		return post(feed, param, targetServiceName, targetServiceKey, null);
+	}
+
+	/**
+	 * Feed登録.
+	 * BDBQの内部処理用。更新と同じトランザクションで配送待ち記録を登録する。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public FeedBase post(FeedBase feed, RequestParam param, 
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox)
+	throws IOException, TaggingException {
 		String uri = null;
 		String ext = null;
 		if (param != null) {
@@ -1309,7 +1321,7 @@ public class TaggingContext implements ReflexContext {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.post(feed, uri, ext, targetServiceName, targetServiceKey,
-					req, auth, requestInfo, connectionInfo);
+					outbox, req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("post", feed, uri, e);
 			requestInfo.setReflexContextMessage(msg);
@@ -1601,6 +1613,17 @@ public class TaggingContext implements ReflexContext {
 	 */
 	public FeedBase put(FeedBase feed, RequestParam param, String targetServiceName, String targetServiceKey)
 	throws IOException, TaggingException {
+		return put(feed, param, targetServiceName, targetServiceKey, null);
+	}
+
+	/**
+	 * Feed更新.
+	 * BDBQの内部処理用。更新と同じトランザクションで配送待ち記録を登録する。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public FeedBase put(FeedBase feed, RequestParam param,
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox)
+	throws IOException, TaggingException {
 		String uri = null;
 		boolean updateAllIndex = false;
 		if (param != null) {
@@ -1610,7 +1633,7 @@ public class TaggingContext implements ReflexContext {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.put(feed, uri, updateAllIndex, targetServiceName, targetServiceKey,
-					req, auth, requestInfo, connectionInfo);
+					outbox, req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("put", feed, uri, e);
 			requestInfo.setReflexContextMessage(msg);
@@ -1687,6 +1710,17 @@ public class TaggingContext implements ReflexContext {
 	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, RequestParam param, boolean async, 
 			String targetServiceName, String targetServiceKey)
 	throws IOException, TaggingException {
+		return bulkPut(feed, param, async, targetServiceName, targetServiceKey, null);
+	}
+
+	/**
+	 * Feed一括更新.
+	 * BDBQの内部処理用。更新と同じトランザクションで配送待ち記録を登録する。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, RequestParam param, boolean async, 
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox)
+	throws IOException, TaggingException {
 		String uri = null;
 		boolean updateAllIndex = false;
 		if (param != null) {
@@ -1696,7 +1730,7 @@ public class TaggingContext implements ReflexContext {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
 			return blogic.bulkPut(feed, uri, async, updateAllIndex, 
-					targetServiceName, targetServiceKey,
+					targetServiceName, targetServiceKey, outbox,
 					req, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("bulkPut", feed, uri, e);
@@ -1924,9 +1958,20 @@ public class TaggingContext implements ReflexContext {
 	 */
 	public FeedBase delete(List<String> ids, String targetServiceName, String targetServiceKey)
 	throws IOException, TaggingException {
+		return delete(ids, targetServiceName, targetServiceKey, null);
+	}
+
+	/**
+	 * Entry削除.
+	 * BDBQの内部処理用。更新と同じトランザクションで配送待ち記録を登録する。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public FeedBase delete(List<String> ids, String targetServiceName, String targetServiceKey,
+			BdbqOutbox outbox)
+	throws IOException, TaggingException {
 		try {
 			DatastoreBlogic blogic = new DatastoreBlogic();
-			return blogic.delete(ids, targetServiceName, targetServiceKey, auth, requestInfo, connectionInfo);
+			return blogic.delete(ids, targetServiceName, targetServiceKey, outbox, auth, requestInfo, connectionInfo);
 		} catch (IOException | TaggingException | RuntimeException | Error e) {
 			String msg = getErrorMessage("delete", ids, e);
 			requestInfo.setReflexContextMessage(msg);

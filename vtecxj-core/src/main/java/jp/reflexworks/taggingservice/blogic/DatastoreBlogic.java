@@ -355,6 +355,21 @@ public class DatastoreBlogic {
 			ReflexAuthentication auth, RequestInfo requestInfo,
 			ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return post(feed, parentUri, ext, targetServiceName, targetServiceKey, null, req,
+				auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 登録.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public FeedBase post(FeedBase feed, String parentUri, String ext,
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox, ReflexRequest req,
+			ReflexAuthentication auth, RequestInfo requestInfo,
+			ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		// キー入力チェック
 		checkPost(feed, parentUri, serviceName);
@@ -372,7 +387,7 @@ public class DatastoreBlogic {
 		// 登録処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
 		List<UpdatedInfo> updatedInfos = datastoreManager.post(feed, parentUri, ext, 
-				serviceName, tmpAuth, requestInfo, connectionInfo);
+				serviceName, outbox, tmpAuth, requestInfo, connectionInfo);
 
 		// テンプレート更新の場合、追加・変更されたインデックスを作成中(building)にする
 		afterUpdateIndexStatus(updatedInfos, tmpAuth, requestInfo, connectionInfo);
@@ -400,6 +415,22 @@ public class DatastoreBlogic {
 			ReflexAuthentication auth, RequestInfo requestInfo,
 			ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return put(feed, parentUri, updateAllIndex, targetServiceName, targetServiceKey, null, req,
+				auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 更新.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public FeedBase put(FeedBase feed, String parentUri,
+			boolean updateAllIndex,
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox, ReflexRequest req,
+			ReflexAuthentication auth, RequestInfo requestInfo,
+			ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		// キー入力チェック
 		checkPut(feed, parentUri, false, serviceName);
@@ -417,7 +448,7 @@ public class DatastoreBlogic {
 		// 更新処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
 		List<UpdatedInfo> updatedInfos = datastoreManager.put(feed, parentUri,
-				updateAllIndex, serviceName, tmpAuth, requestInfo, connectionInfo);
+				updateAllIndex, serviceName, outbox, tmpAuth, requestInfo, connectionInfo);
 
 		// テンプレート更新の場合、追加・変更されたインデックスを作成中(building)にする
 		afterUpdateIndexStatus(updatedInfos, tmpAuth, requestInfo, connectionInfo);
@@ -447,6 +478,22 @@ public class DatastoreBlogic {
 			ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return bulkPut(feed, parentUri, async, updateAllIndex, targetServiceName, targetServiceKey, null,
+				req, auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 一括更新.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public List<Future<List<UpdatedInfo>>> bulkPut(FeedBase feed, String parentUri, boolean async,
+			boolean updateAllIndex, 
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox, ReflexRequest req,
+			ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		// not nullチェック
 		checkPut(feed, parentUri, true, serviceName);
@@ -465,7 +512,7 @@ public class DatastoreBlogic {
 		// 一括更新処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
 		return datastoreManager.bulkPut(feed, parentUri, async, updateAllIndex,
-				serviceName, tmpAuth, requestInfo, connectionInfo);
+				serviceName, outbox, tmpAuth, requestInfo, connectionInfo);
 	}
 
 	/**
@@ -524,6 +571,20 @@ public class DatastoreBlogic {
 			ReflexAuthentication auth, RequestInfo requestInfo,
 			ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return delete(ids, targetServiceName, targetServiceKey, null, auth, requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 削除.
+	 * outboxの指定がある場合、同じトランザクションでBDBQの配送待ち記録を登録する。
+	 * その他の仕様はoutboxの指定がないメソッドと同じ。
+	 * @param outbox BDBQの配送待ち記録。記録しない場合null。
+	 */
+	public FeedBase delete(List<String> ids,
+			String targetServiceName, String targetServiceKey, BdbqOutbox outbox,
+			ReflexAuthentication auth, RequestInfo requestInfo,
+			ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
 		// キー入力チェック
 		checkDelete(ids, serviceName);
@@ -535,7 +596,7 @@ public class DatastoreBlogic {
 
 		// 削除処理
 		DatastoreManager datastoreManager = TaggingEnvUtil.getDatastoreManager();
-		List<UpdatedInfo> updatedInfos = datastoreManager.delete(ids, serviceName, tmpAuth,
+		List<UpdatedInfo> updatedInfos = datastoreManager.delete(ids, serviceName, outbox, tmpAuth,
 				requestInfo, connectionInfo);
 
 		// Entry編集 (項目ACL適用、サービス名除去)
