@@ -48,6 +48,8 @@ public interface TaggingEnvConst extends ReflexEnvConst {
 	public static final String PAGINATION_LIMIT = "_pagination.limit";
 	/** ページネーション : セッションに格納する検索パターン数 */
 	public static final String POINTERSLIST_LIMIT = "_pointerslist.limit";
+	/** ページネーション : セッションのロック有効時間(ミリ秒) */
+	public static final String PAGINATION_LOCK_EXPIRE_MILLIS = "_pagination.lock.expire.millis";
 	/** ページネーション : 未ログインユーザ用共有ストアに格納する検索パターン数 */
 	public static final String PAGINATION_ANONYMOUS_POINTERSLIST_LIMIT = "_pagination.anonymous.pointerslist.limit";
 	/** ページネーション : 未ログインユーザ用共有ストアのロック有効時間(ミリ秒) */
@@ -189,6 +191,8 @@ public interface TaggingEnvConst extends ReflexEnvConst {
 	public static final int PAGINATION_LIMIT_DEFAULT = 100;
 	/** カーソルリスト数上限 デフォルト */
 	public static final int POINTERSLIST_LIMIT_DEFAULT = 10;
+	/** セッションのページング処理ロック有効時間(ミリ秒) デフォルト */
+	public static final long PAGINATION_LOCK_EXPIRE_MILLIS_DEFAULT = 360000;
 	/** 未ログインユーザ用共有ストアのカーソルリスト数上限 デフォルト */
 	public static final int PAGINATION_ANONYMOUS_POINTERSLIST_LIMIT_DEFAULT = 100;
 	/** 未ログインユーザ用共有ストアのロック有効時間(ミリ秒) デフォルト */

@@ -341,6 +341,36 @@ public class PaginationBlogic {
 	}
 
 	/**
+	 * セッションのロック解除待ちの印の格納キーを取得.
+	 * _PAGINATION_WAIT+キー+検索条件
+	 * @param conditionName キー+検索条件文字列.
+	 * @param serviceName サービス名
+	 * @return セッションのロック解除待ちの印の格納キー
+	 */
+	private String getWaitKey(String conditionName, String serviceName) {
+		StringBuilder sb = new StringBuilder();
+		sb.append(PaginationConst.SESSION_KEY_WAIT);
+		sb.append(Constants.SVC_PREFIX_VAL);
+		sb.append(serviceName);
+		sb.append(Constants.SVC_PREFIX_VAL);
+		sb.append(conditionName);
+		return sb.toString();
+	}
+
+	/**
+	 * ページング処理ロックを取得するためのオブジェクトを生成.
+	 * @param conditionName キー+検索条件文字列.
+	 * @param serviceName サービス名
+	 * @param store データ格納先
+	 * @return ページング処理ロック
+	 */
+	private PaginationLock createLock(String conditionName, String serviceName,
+			PaginationStore store) {
+		return new PaginationLock(store, getLockKey(conditionName, serviceName),
+				getWaitKey(conditionName, serviceName), store.getLockExpireMillis());
+	}
+
+	/**
 	 * セッションのカーソルリストアクセス時刻格納キーを取得.
 	 * _PAGINATION_ACCESSTIME+キー+検索条件
 	 * @param conditionName キー+検索条件文字列.
@@ -502,18 +532,27 @@ public class PaginationBlogic {
 			}
 		}
 
-		// 処理中フラグキー
-		String lockKey = getLockKey(conditionName, targetServiceName);
-		long lock = 0;
+		// ページング処理ロック
+		PaginationLock paginationLock = createLock(conditionName, targetServiceName, store);
+		boolean isLocked = false;
 		boolean callMemorySort = false;
 		try {
 			// 処理中フラグをONにする。
 			if (isAnonymous) {
-				lock = lockAnonymous(lockKey, store);
+				isLocked = paginationLock.tryLock();
 			} else {
-				lock = store.increment(lockKey, 1);
+				int numRetries = getProcessingGetRetryCount(sourceServiceName, requestInfo);
+				int waitMillis = getProcessingGetRetryWaitmillis(sourceServiceName, requestInfo);
+				if (startPageNum <= 1) {
+					// 1ページ目からの作成は、処理中の場合ロックが解除されるのを一定時間待って作り直す。
+					// (一覧の読み込み中に再読み込みされた場合にエラーとしないため)
+					isLocked = paginationLock.lockWithWait(numRetries, waitMillis);
+				} else if (!paginationLock.isWaiting(waitMillis)) {
+					// 続きの作成は、1ページ目からの作成が待っている場合はロックを取得しない。
+					isLocked = paginationLock.tryLock();
+				}
 			}
-			if (lock > 1) {
+			if (!isLocked) {
 				if (isAnonymous) {
 					// 他の未ログインユーザが同じ条件で処理中の場合、処理終了を待って作成済みのカーソルリストを返す。
 					checkLock(conditionName, targetServiceName, reflexContext);
@@ -576,7 +615,6 @@ public class PaginationBlogic {
 			if (callMemorySort) {
 				MemorySortManager memorySortManager = TaggingEnvUtil.getMemorySortManager();
 				memorySortManager.sort(param, conditionName, tmpAuth, reflexContext);
-				lock = 0;
 			}
 
 			// カーソルリストアクセス時間を設定
@@ -688,7 +726,7 @@ public class PaginationBlogic {
 					sourceServiceName);
 
 		} finally {
-			if (lock == 1 && !callMemorySort) {
+			if (isLocked && !callMemorySort) {
 				// 処理中フラグをOFFにする。
 				releaseLock(conditionName, targetServiceName, reflexContext);
 				if (logger.isDebugEnabled()) {
@@ -713,35 +751,8 @@ public class PaginationBlogic {
 	throws IOException, TaggingException {
 		String lockKey = getLockKey(conditionName, targetServiceName);
 		PaginationStore store = PaginationStore.of(reflexContext);
-		if (store.isAnonymous()) {
-			// 未ログインユーザ用共有ストアのロックは取得時刻を値とするため削除する。
-			store.deleteLong(lockKey);
-		} else {
-			store.setLong(lockKey, 0);
-		}
-	}
-
-	/**
-	 * 未ログインユーザ用共有ストアのページング処理ロックを取得.
-	 * 値はロック取得時刻(ミリ秒)。ロック有効時間を過ぎたロックは無効とし、ロックを取得し直す。
-	 * (共有ストアはセッション切れによりロックが消えることがないため)
-	 * @param lockKey ページング処理ロックキー
-	 * @param store データ格納先
-	 * @return ロックを取得できた場合1、他の処理がロック中の場合2
-	 */
-	private long lockAnonymous(String lockKey, PaginationStore store)
-	throws IOException, TaggingException {
-		long now = new Date().getTime();
-		Long lockTime = store.setLongIfAbsent(lockKey, now);
-		if (lockTime == null) {
-			return 1;
-		}
-		if (lockTime <= 0 || now - lockTime > PaginationStore.getAnonymousLockExpireMillis()) {
-			// ロック有効時間を過ぎているため、ロックを取得し直す。
-			store.setLong(lockKey, now);
-			return 1;
-		}
-		return 2;
+		// ロックは取得時刻を値とするため削除する。
+		store.deleteLong(lockKey);
 	}
 
 	/**
@@ -912,15 +923,17 @@ public class PaginationBlogic {
 				String targetServiceName = getTargetServiceNameByCursorListKey(cursorListKey);
 				// ロック
 				String lockKey = getLockKey(conditionName, targetServiceName);
-				long lock = 0;
+				boolean isLocked = false;
 				try {
-					lock = store.increment(lockKey, 1);
-					if (lock == 1) {
+					isLocked = createLock(conditionName, targetServiceName, store).tryLock();
+					if (isLocked) {
 						// カーソルリスト削除
 						store.deleteFeed(cursorListKey);
 						// アクセス時刻削除
 						String accessTimeKey = getAccessTimeKey(conditionName, targetServiceName);
 						store.deleteLong(accessTimeKey);
+						// ロック解除待ちの印を削除
+						store.deleteLong(getWaitKey(conditionName, targetServiceName));
 						// 作成時刻削除 (未ログインユーザ用共有ストアのみ存在)
 						if (store.isAnonymous()) {
 							store.deleteLong(getCreatedKey(conditionName, targetServiceName));
@@ -949,7 +962,7 @@ public class PaginationBlogic {
 						}
 					}
 				} finally {
-					if (lock == 1) {
+					if (isLocked) {
 						// ロック削除
 						store.deleteLong(lockKey);
 					}
@@ -1474,9 +1487,9 @@ public class PaginationBlogic {
 	private void checkLock(String conditionName, String targetServiceName,
 			ReflexContext reflexContext)
 	throws IOException, TaggingException {
-		// 処理中フラグキー
-		String lockKey = getLockKey(conditionName, targetServiceName);
+		// ページング処理ロック
 		PaginationStore store = PaginationStore.of(reflexContext);
+		PaginationLock paginationLock = createLock(conditionName, targetServiceName, store);
 
 		String myServiceName = reflexContext.getServiceName();
 		RequestInfo requestInfo = reflexContext.getRequestInfo();
@@ -1484,13 +1497,7 @@ public class PaginationBlogic {
 		int numRetries = getProcessingGetRetryCount(myServiceName, requestInfo);
 		int waitMillis = getProcessingGetRetryWaitmillis(myServiceName, requestInfo);
 		for (int r = 0; r <= numRetries; r++) {
-			Long lock = store.getLong(lockKey);
-			if (lock == null || lock == 0) {
-				return;
-			}
-			// 未ログインユーザ用共有ストアのロックは取得時刻。ロック有効時間を過ぎたロックは無効。
-			if (store.isAnonymous() && new Date().getTime() - lock >
-					PaginationStore.getAnonymousLockExpireMillis()) {
+			if (!paginationLock.isLocked()) {
 				return;
 			}
 			// 処理中のためスリープ

@@ -9,8 +9,10 @@ public class PaginationConst {
 	public static final String SESSION_KEY_CURSORLIST = "_PAGINATION_LIST";
 	/** セッション格納キー : カーソルリストアクセス時刻接頭辞 */
 	public static final String SESSION_KEY_ACCESSTIME = "_PAGINATION_ACCESSTIME";
-	/** セッション格納キー : ページング処理ロックフラグ (値:インクリメント値) */
+	/** セッション格納キー : ページング処理ロックフラグ (値:ロック取得時刻(ミリ秒)) */
 	public static final String SESSION_KEY_LOCK = "_PAGINATION_LOCK";
+	/** セッション格納キー : 1ページ目からのカーソルリスト作成がロック解除待ちである印 (値:更新時刻(ミリ秒)) */
+	public static final String SESSION_KEY_WAIT = "_PAGINATION_WAIT";
 	/** セッション格納キー : インメモリソート処理ロックフラグ (値:検索条件) */
 	public static final String SESSION_KEY_MEMORYSORT_LOCK = "_INMEMORYSORT_LOCK";
 	/** セッション格納キー : インメモリソート用ページ数 */
