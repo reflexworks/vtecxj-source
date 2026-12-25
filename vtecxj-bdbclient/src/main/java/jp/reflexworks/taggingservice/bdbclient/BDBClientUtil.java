@@ -1,12 +1,14 @@
 package jp.reflexworks.taggingservice.bdbclient;
 
 import java.io.IOException;
+import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
@@ -35,6 +37,7 @@ import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.RetryUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
+import jp.sourceforge.reflex.util.DateUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
@@ -95,6 +98,73 @@ public class BDBClientUtil {
 		int max = TaggingEnvUtil.getSystemPropInt(BDBClientConst.DELETEFOLDER_PARALLEL_MAX,
 				defaultMax);
 		return Math.max(1, max);
+	}
+
+	/**
+	 * Entry本体が取得できない場合の読み直し上限回数を取得.
+	 * 同じIDが2回続いたかどうかを判定するため、2未満の場合はデフォルト値とする。
+	 * @return 読み直し上限回数
+	 */
+	public static int getRereadRetryCount() {
+		return getSystemPropIntMin(BDBClientConst.BDBCLIENT_REREAD_RETRY_COUNT,
+				BDBClientConst.BDBCLIENT_REREAD_RETRY_COUNT_DEFAULT,
+				EntryRereader.SAME_ID_LIMIT);
+	}
+
+	/**
+	 * Entry本体の読み直しで、IDが同じ場合に待つ時間を取得.
+	 * @return 待つ時間(ミリ秒)
+	 */
+	public static int getRereadRetryWaitmillis() {
+		return getSystemPropIntMin(BDBClientConst.BDBCLIENT_REREAD_RETRY_WAITMILLIS,
+				BDBClientConst.BDBCLIENT_REREAD_RETRY_WAITMILLIS_DEFAULT, 0);
+	}
+
+	/**
+	 * システム設定の数値を取得.
+	 * 最小値より小さい場合は、警告ログを出力しデフォルト値を返す。
+	 * @param name 設定名
+	 * @param defVal デフォルト値
+	 * @param min 最小値
+	 * @return 設定値
+	 */
+	private static int getSystemPropIntMin(String name, int defVal, int min) {
+		int val = TaggingEnvUtil.getSystemPropInt(name, defVal);
+		if (val < min) {
+			logger.warn("[getSystemPropIntMin] The value is out of range. " + name + "=" + val +
+					" default=" + defVal);
+			return defVal;
+		}
+		return val;
+	}
+
+	/**
+	 * 更新日時を決める.
+	 * 現在時刻と、更新・削除対象の現在のEntryのうち最も新しいupdated + 1ミリ秒の、遅い方とする。
+	 * サーバの時計がずれていても、同じキーのupdatedが更新のたびに進むようにするため。
+	 * @param now 現在時刻
+	 * @param currentEntries 現在のEntryリスト。登録の場合はnullを含む。
+	 *                       updatedが空、または日時として読めないEntryは対象外とする。
+	 * @return 更新日時
+	 */
+	static String getUpdateTime(Date now, List<EntryBase> currentEntries) {
+		long time = now.getTime();
+		for (EntryBase currentEntry : currentEntries) {
+			if (currentEntry == null || StringUtils.isBlank(currentEntry.updated)) {
+				continue;
+			}
+			try {
+				Date updated = DateUtil.getDate(currentEntry.updated);
+				if (updated != null) {
+					time = Math.max(time, updated.getTime() + 1);
+				}
+			} catch (ParseException | RuntimeException e) {
+				logger.warn("[getUpdateTime] updated is invalid. id=" + currentEntry.id +
+						" updated=" + currentEntry.updated);
+			}
+		}
+		// MetadataUtil.getCurrentTime() と同じ形式
+		return DateUtil.getDateTimeMillisec(new Date(time), TimeZone.getDefault().getID());
 	}
 
 	/**

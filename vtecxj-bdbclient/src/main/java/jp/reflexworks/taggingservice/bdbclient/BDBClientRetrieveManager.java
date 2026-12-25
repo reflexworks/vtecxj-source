@@ -299,6 +299,8 @@ public class BDBClientRetrieveManager {
 		} else {
 			getByManifestUris = uris;
 		}
+		// 上限回数まで読み直しても取得できなかったキー
+		Set<String> exceededUris = new HashSet<>();
 		if (!getByManifestUris.isEmpty()) {
 			// リクエストキャッシュにないEntryを検索する。
 			ManifestManager manifestManager = new ManifestManager();
@@ -334,6 +336,15 @@ public class BDBClientRetrieveManager {
 							entriesMap.put(tmpUri, entryByRequest);
 						}
 					}
+				}
+
+				// IDの取得直後に更新され、古い本体が削除された場合があるため読み直す。
+				Map<String, String> missingIds = getMissingIds(idsFeed.link, entriesByRequest);
+				if (!missingIds.isEmpty()) {
+					EntryRereader.Result result = rereadEntries(missingIds, auth,
+							requestInfo, connectionInfo);
+					entriesMap.putAll(result.entries);
+					exceededUris.addAll(result.exceededs);
 				}
 			}
 		}
@@ -374,6 +385,10 @@ public class BDBClientRetrieveManager {
 
 		// リクエストして取得したEntryをReadEntryMapに格納
 		for (String uri : getByManifestUris) {
+			if (exceededUris.contains(uri)) {
+				// データは存在するため、データなしとしてキャッシュしない。
+				continue;
+			}
 			BDBClientUtil.setReadEntryMap(entriesMap.get(uri), uri, serviceName,
 					requestInfo, connectionInfo);
 		}
@@ -928,6 +943,20 @@ public class BDBClientRetrieveManager {
 
 				// 成功
 				respEntry = respInfo.data;
+
+				if (respEntry == null) {
+					// IDの取得直後に更新され、古い本体が削除された場合があるため読み直す。
+					Map<String, String> missingIds = new LinkedHashMap<>();
+					missingIds.put(uri, id);
+					EntryRereader.Result result = rereadEntries(missingIds, auth,
+							requestInfo, connectionInfo);
+					if (!result.exceededs.isEmpty()) {
+						// データは存在するため、データなしとしない。
+						throw new IOException(
+								"The entry could not be read because it was updated repeatedly. " + uri);
+					}
+					respEntry = result.entries.get(uri);
+				}
 			}
 
 			// スレッド内キャッシュに格納
@@ -1751,6 +1780,87 @@ public class BDBClientRetrieveManager {
 	 */
 	private String getSessionKey(String uriStr) {
 		return BDBClientConst.SESSION_GETFEED_OR + uriStr;
+	}
+
+	/**
+	 * Manifestから取得したIDのうち、Entry本体が取得できなかったものを抽出.
+	 * @param links Manifestから取得したキーとIDのリスト (href={キー} title={ID})
+	 * @param entries 取得したEntry本体
+	 * @return 本体が取得できなかったキーとID
+	 */
+	static Map<String, String> getMissingIds(List<Link> links, List<EntryBase> entries) {
+		Set<String> gotIds = new HashSet<>();
+		if (entries != null) {
+			for (EntryBase entry : entries) {
+				if (entry != null) {
+					gotIds.add(entry.id);
+				}
+			}
+		}
+		Map<String, String> missingIds = new LinkedHashMap<>();
+		for (Link link : links) {
+			if (!StringUtils.isBlank(link._$title) && !gotIds.contains(link._$title)) {
+				missingIds.put(link._$href, link._$title);
+			}
+		}
+		return missingIds;
+	}
+
+	/**
+	 * Entry本体が取得できなかった場合に、ManifestからIDを取得し直して本体を読み直す.
+	 * 本体が失われたとみなしたキーと、上限回数まで取得できなかったキーは、ログに出力する。
+	 * @param missingIds 本体が取得できなかったキーと、そのときのID
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 読み直し結果
+	 */
+	private EntryRereader.Result rereadEntries(Map<String, String> missingIds,
+			ReflexAuthentication auth, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		EntryRereader.Source source = new EntryRereader.Source() {
+			@Override
+			public Map<String, String> getIds(List<String> uris)
+			throws IOException, TaggingException {
+				Map<String, String> ids = new HashMap<>();
+				ManifestManager manifestManager = new ManifestManager();
+				FeedBase idsFeed = manifestManager.getEntryIds(uris, auth, requestInfo,
+						connectionInfo);
+				if (idsFeed != null && idsFeed.link != null) {
+					for (Link link : idsFeed.link) {
+						ids.put(link._$href, link._$title);
+					}
+				}
+				return ids;
+			}
+
+			@Override
+			public Map<String, EntryBase> getEntries(List<String> ids)
+			throws IOException, TaggingException {
+				Map<String, EntryBase> entries = new HashMap<>();
+				for (EntryBase entry : requestGetEntriesByIds(ids, auth, requestInfo,
+						connectionInfo)) {
+					if (entry != null) {
+						entries.put(entry.id, entry);
+					}
+				}
+				return entries;
+			}
+		};
+		EntryRereader rereader = new EntryRereader(source,
+				BDBClientUtil.getRereadRetryCount(), BDBClientUtil.getRereadRetryWaitmillis());
+		EntryRereader.Result result = rereader.reread(missingIds);
+
+		for (Map.Entry<String, String> mapEntry : result.losts.entrySet()) {
+			logger.error(LogUtil.getRequestInfoStr(requestInfo) +
+					"[rereadEntries] The entry data is lost. uri=" + mapEntry.getKey() +
+					" id=" + mapEntry.getValue());
+		}
+		for (String uri : result.exceededs) {
+			logger.warn(LogUtil.getRequestInfoStr(requestInfo) +
+					"[rereadEntries] The entry could not be read because it was updated repeatedly. uri=" + uri);
+		}
+		return result;
 	}
 
 	/**

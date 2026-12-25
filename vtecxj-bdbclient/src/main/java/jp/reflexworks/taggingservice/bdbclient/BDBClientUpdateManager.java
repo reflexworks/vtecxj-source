@@ -2,6 +2,7 @@ package jp.reflexworks.taggingservice.bdbclient;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -44,8 +45,6 @@ import jp.reflexworks.taggingservice.util.CheckUtil;
 import jp.reflexworks.taggingservice.util.Constants;
 import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.LogUtil;
-import jp.reflexworks.taggingservice.util.MetadataUtil;
-import jp.reflexworks.taggingservice.util.RetryUtil;
 import jp.reflexworks.taggingservice.util.EntryIncrementUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 import jp.sourceforge.reflex.util.StringUtils;
@@ -145,7 +144,6 @@ public class BDBClientUpdateManager {
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
-		String currentTime = MetadataUtil.getCurrentTime();
 		SystemContext systemContext = new SystemContext(auth, requestInfo, connectionInfo);
 
 		int size = entries.size();
@@ -312,12 +310,13 @@ public class BDBClientUpdateManager {
 				}
 			}
 
+			// 更新日時は、現在のEntryを取得した後に決める。(加算の場合は排他中)
+			// 1回の更新で共通の値とする。
+			String currentTime = BDBClientUtil.getUpdateTime(new Date(), currentEntries);
+
 			// Entry更新処理はスレッド化して並行処理する。
 			// Entryチェック・編集処理はスレッド化して並行処理する。 
 			List<Future<UpdatedInfo>> futures = new ArrayList<>();
-			int waitMillis = TaggingEnvUtil.getSystemPropInt(
-					BDBClientConst.BULKPUT_SYNC_WAITMILLIS,
-					BDBClientConst.BULKPUT_SYNC_WAITMILLIS_DEFAULT);
 
 			// 入力チェック、編集処理
 			int len = entries.size();
@@ -342,9 +341,6 @@ public class BDBClientUpdateManager {
 
 			// Entryチェック完了を待つ
 			for (Future<UpdatedInfo> future : futures) {
-				while (!future.isDone()) {
-					RetryUtil.sleep(waitMillis);
-				}
 				try {
 					UpdatedInfo updatedInfo = future.get();
 					updatedInfos.add(updatedInfo);

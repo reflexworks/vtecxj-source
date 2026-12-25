@@ -54,6 +54,10 @@ public interface BDBClientConst {
 	public static final String BDBINDEXPUT_RETRY_COUNT = "_bdbindexput.retry.count";
 	/** インデックス登録更新リトライ時のスリープ時間(ミリ秒) **/
 	public static final String BDBINDEXPUT_RETRY_WAITMILLIS = "_bdbindexput.retry.waitmillis";
+	/** 設定 : Entry本体が取得できない場合の読み直し上限回数 */
+	public static final String BDBCLIENT_REREAD_RETRY_COUNT = "_bdbclient.reread.retry.count";
+	/** 設定 : Entry本体の読み直しで、IDが同じ場合に待つ時間(ミリ秒) */
+	public static final String BDBCLIENT_REREAD_RETRY_WAITMILLIS = "_bdbclient.reread.retry.waitmillis";
 
 	/** 設定デフォルト : BDBリクエストのタイムアウト(ミリ秒) */
 	static final int BDBREQUEST_TIMEOUT_MILLIS_DEFAULT = 60000;
@@ -87,6 +91,10 @@ public interface BDBClientConst {
 	static final int BDBINDEXPUT_RETRY_COUNT_DEFAULT = 10;
 	/** 設定デフォルト : リトライ時のスリープ時間(ミリ秒) */
 	static final int BDBINDEXPUT_RETRY_WAITMILLIS_DEFAULT = 3000;
+	/** 設定デフォルト : Entry本体が取得できない場合の読み直し上限回数 */
+	static final int BDBCLIENT_REREAD_RETRY_COUNT_DEFAULT = 5;
+	/** 設定デフォルト : Entry本体の読み直しで、IDが同じ場合に待つ時間(ミリ秒) */
+	static final int BDBCLIENT_REREAD_RETRY_WAITMILLIS_DEFAULT = 20;
 
 	/** コネクション情報格納キー : Entryメモリキャッシュ */
 	static final String CONNECTION_INFO_ENTRYMAP ="_ds_entrymap";
