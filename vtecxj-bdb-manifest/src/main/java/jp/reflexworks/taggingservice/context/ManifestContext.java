@@ -258,6 +258,17 @@ public class ManifestContext implements BaseReflexContext {
 	}
 
 	/**
+	 * 照合付き更新.
+	 * 現在のIDが期待するIDと異なる場合は、全体を更新しない。
+	 * @param feed Feed
+	 */
+	public void putIfMatch(FeedBase feed)
+	throws IOException, TaggingException {
+		ManifestManager bdbManager = new ManifestManager();
+		bdbManager.putIfMatch(namespace, feed, serviceName, requestInfo, connectionInfo);
+	}
+
+	/**
 	 * BDBクリーン.
 	 * 注) この処理は指定されていない名前空間を全て削除するため、実行には注意が必要。
 	 * @param param パラメータ

@@ -15,10 +15,8 @@ import jp.reflexworks.taggingservice.api.ReflexAuthentication;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.model.UpdatedInfo;
-import jp.reflexworks.taggingservice.requester.BDBRequesterUtil;
 import jp.reflexworks.taggingservice.taskqueue.ReflexCallable;
 import jp.reflexworks.taggingservice.taskqueue.TaskQueueUtil;
-import jp.reflexworks.taggingservice.util.Constants;
 import jp.reflexworks.taggingservice.util.Constants.OperationType;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
@@ -84,8 +82,6 @@ public class BDBClientDeletePrevEntryCallable extends ReflexCallable<Boolean> {
 		ConnectionInfo connectionInfo = getConnectionInfo();
 		ReflexAuthentication auth = getAuth();
 
-		String entryDeleteMethod = Constants.DELETE;
-		String entryMultipleUri = BDBClientUtil.getEntryMultipleUri();
 		Map<String, List<String>> urlDeleteIdsMap = new HashMap<>();
 		for (UpdatedInfo updatedInfo : updatedInfos) {
 			if (updatedInfo.getFlg() == OperationType.INSERT) {
@@ -112,7 +108,6 @@ public class BDBClientDeletePrevEntryCallable extends ReflexCallable<Boolean> {
 			List<String> deleteIds = mapEntry.getValue();
 
 			// Entryを一定数ごとに区切ってリクエストする。
-			// リクエストヘッダのサイズ制限に引っかからないようにするため。(Header is too large)
 			int size = deleteIds.size();
 			int idx = 0;
 			while (idx < size) {
@@ -126,10 +121,8 @@ public class BDBClientDeletePrevEntryCallable extends ReflexCallable<Boolean> {
 				reqDeleteIds = deleteIds.subList(idx, toIdx);
 				idx = toIdx;
 
-				Map<String, String> additionalHeaders = BDBRequesterUtil.getEntryMultipleHeader(
-						reqDeleteIds, null);
-				BDBClientUpdateEntriesCallable callable = new BDBClientUpdateEntriesCallable(
-						entryServerUrl, entryMultipleUri, entryDeleteMethod, null, additionalHeaders);
+				BDBClientDeleteOnceCallable callable = new BDBClientDeleteOnceCallable(
+						entryServerUrl, reqDeleteIds);
 				callable.addTask(auth, requestInfo, connectionInfo);
 			}
 		}

@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 
 import jp.reflexworks.atom.entry.EntryBase;
 import jp.reflexworks.atom.entry.FeedBase;
+import jp.reflexworks.atom.entry.Link;
 import jp.reflexworks.atom.mapper.FeedTemplateMapper;
 import jp.reflexworks.taggingservice.api.BaseReflexContext;
 import jp.reflexworks.taggingservice.api.ReflexAuthentication;
@@ -80,6 +81,43 @@ public class BDBEntryContext implements BaseReflexContext {
 	 */
 	public void putMultiple(List<String> ids, List<byte[]> dataList)
 	throws IOException, TaggingException {
+		checkMultiple(ids, dataList);
+		int i = 0;
+		for (byte[] data : dataList) {
+			String id = ids.get(i);
+			i++;
+			put(id, data);
+		}
+	}
+
+	/**
+	 * Entry複数登録.
+	 * 既に存在するEntryは上書きしない。
+	 * @param ids IDリスト
+	 * @param dataList Entryデータリスト
+	 * @return 既に存在したため登録しなかったEntryのIDリスト
+	 */
+	public List<String> putMultipleIfAbsent(List<String> ids, List<byte[]> dataList)
+	throws IOException, TaggingException {
+		checkMultiple(ids, dataList);
+		BDBEntryManager bdbManager = new BDBEntryManager();
+		List<String> existIds = new ArrayList<>();
+		for (int i = 0; i < ids.size(); i++) {
+			String id = ids.get(i);
+			if (!bdbManager.putIfAbsent(namespace, id, dataList.get(i), serviceName,
+					requestInfo, connectionInfo)) {
+				existIds.add(id);
+			}
+		}
+		return existIds;
+	}
+
+	/**
+	 * Entry複数登録更新の入力チェック.
+	 * @param ids IDリスト
+	 * @param dataList Entryデータリスト
+	 */
+	private void checkMultiple(List<String> ids, List<byte[]> dataList) {
 		if (ids == null || ids.isEmpty()) {
 			throw new IllegalParameterException("ID is required.");
 		}
@@ -103,12 +141,6 @@ public class BDBEntryContext implements BaseReflexContext {
 			sb.append(", dataListSize=");
 			sb.append(dataListSize);
 			throw new IllegalParameterException(sb.toString());
-		}
-		int i = 0;
-		for (byte[] data : dataList) {
-			String id = ids.get(i);
-			i++;
-			put(id, data);
 		}
 	}
 
@@ -134,6 +166,33 @@ public class BDBEntryContext implements BaseReflexContext {
 		for (String id : ids) {
 			delete(id);
 		}
+	}
+
+	/**
+	 * Entry複数削除.
+	 * @param feed 削除対象 <link rel="self" title={ID} type={データのSHA-256ハッシュ値(任意)} />
+	 * @return ハッシュ値が異なるため削除しなかったEntryのIDリスト
+	 */
+	public List<String> deleteOnce(FeedBase feed)
+	throws IOException, TaggingException {
+		if (feed == null || feed.link == null || feed.link.isEmpty()) {
+			throw new IllegalParameterException("Feed.link is required.");
+		}
+		// 一部だけ削除されることのないよう、先に入力チェックを行う。
+		for (Link link : feed.link) {
+			if (StringUtils.isBlank(link._$title)) {
+				throw new IllegalParameterException("ID is required.");
+			}
+		}
+		BDBEntryManager bdbManager = new BDBEntryManager();
+		List<String> notDeletedIds = new ArrayList<>();
+		for (Link link : feed.link) {
+			if (!bdbManager.deleteIfMatch(namespace, link._$title, link._$type, serviceName,
+					requestInfo, connectionInfo)) {
+				notDeletedIds.add(link._$title);
+			}
+		}
+		return notDeletedIds;
 	}
 
 	/**

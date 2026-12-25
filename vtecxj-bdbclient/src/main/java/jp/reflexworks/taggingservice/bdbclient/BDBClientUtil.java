@@ -632,6 +632,22 @@ public class BDBClientUtil {
 	}
 
 	/**
+	 * Entry登録(既に存在するEntryは上書きしない)リクエストURIを編集
+	 * @return Entry登録リクエストURI
+	 */
+	public static String getPutIfAbsentEntryUri() {
+		return "?" + RequestParam.PARAM_PUTIFABSENT;
+	}
+
+	/**
+	 * Entry削除(再送しない)リクエストURIを編集
+	 * @return Entry削除リクエストURI
+	 */
+	public static String getDeleteOnceEntryUri() {
+		return "?" + RequestParam.PARAM_DELETEONCE;
+	}
+
+	/**
 	 * ManifestサーバからID取得リクエストURIを編集.
 	 * POSTメソッドで、URIリストをリクエストデータに指定する時に使用。
 	 * @return ManifestサーバからID取得リクエストURI
@@ -662,6 +678,14 @@ public class BDBClientUtil {
 		sb.append("?");
 		sb.append(RequestParam.PARAM_INDEX);
 		return sb.toString();
+	}
+
+	/**
+	 * Manifestサーバへ照合付き更新リクエストURIを編集
+	 * @return Manifestサーバへ照合付き更新リクエストURI
+	 */
+	public static String getPutIfMatchManifestUri() {
+		return "?" + RequestParam.PARAM_PUTIFMATCH;
 	}
 
 	/**

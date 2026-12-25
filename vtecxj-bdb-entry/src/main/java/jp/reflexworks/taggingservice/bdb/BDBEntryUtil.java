@@ -1,8 +1,11 @@
 package jp.reflexworks.taggingservice.bdb;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 
 import jp.reflexworks.servlet.util.UrlUtil;
@@ -15,6 +18,23 @@ import jp.sourceforge.reflex.util.StringUtils;
  * Entryサーバ ユーティリティ
  */
 public class BDBEntryUtil {
+
+	/** ハッシュ値のアルゴリズム */
+	private static final String HASH_ALGORITHM = "SHA-256";
+
+	/**
+	 * データのハッシュ値を取得.
+	 * @param data データ
+	 * @return SHA-256ハッシュ値 (16進数、小文字)
+	 */
+	public static String getHash(byte[] data) {
+		try {
+			return HexFormat.of().formatHex(
+					MessageDigest.getInstance(HASH_ALGORITHM).digest(data));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
 
 	/**
 	 * リクエストヘッダからIDリストを取得.

@@ -33,6 +33,8 @@ public class AfterCommitCallable extends ReflexCallable<Boolean> {
 	private String originalServiceName;
 	/** インデックス・全文検索インデックス更新を呼び出し元でまとめて行う場合true */
 	private boolean isDeferredIndex;
+	/** 更新前Entryを削除しない場合true */
+	private boolean isSkipDeletePrevEntry;
 
 	/** ロガー. */
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -57,6 +59,14 @@ public class AfterCommitCallable extends ReflexCallable<Boolean> {
 		this.updatedInfos = updatedInfos;
 		this.originalServiceName = originalServiceName;
 		this.isDeferredIndex = isDeferredIndex;
+	}
+
+	/**
+	 * 更新前Entryを削除しないようにする.
+	 * 他の更新が削除した場合と区別できないときに使用する。
+	 */
+	void skipDeletePrevEntry() {
+		this.isSkipDeletePrevEntry = true;
 	}
 
 	/**
@@ -89,37 +99,41 @@ public class AfterCommitCallable extends ReflexCallable<Boolean> {
 					"[afterCommit call] start.");
 		}
 
+		// 1つの処理の登録に失敗しても、残りの処理は登録する。
+
 		// 古いリビジョンのEntry削除
-		BDBClientDeletePrevEntryCallable deletePrevEntryCallable =
-				new BDBClientDeletePrevEntryCallable(updatedInfos);
-		deletePrevEntryCallable.addTask(auth, requestInfo, connectionInfo);
+		if (!isSkipDeletePrevEntry) {
+			AfterCommitManager.run("deletePrevEntry", updatedInfos, requestInfo, () ->
+					new BDBClientDeletePrevEntryCallable(updatedInfos).addTask(
+							auth, requestInfo, connectionInfo));
+		}
 
 		// フォルダ削除の場合、インデックス更新は呼び出し元(DeleteFolderIndexBuffer)でまとめて行う。
 		if (!isDeferredIndex) {
 			// インデックス登録更新スレッド実行
-			InnerIndexPutCallable innerIndexPutCallable = new InnerIndexPutCallable(
-					updatedInfos);
-			innerIndexPutCallable.addTask(auth, requestInfo, connectionInfo);
+			AfterCommitManager.run("innerIndex", updatedInfos, requestInfo, () ->
+					new InnerIndexPutCallable(updatedInfos).addTask(
+							auth, requestInfo, connectionInfo));
 
 			// 全文検索インデックス登録更新スレッド実行
-			FullTextIndexPutCallable fullTextIndexPutCallable = new FullTextIndexPutCallable(
-					updatedInfos);
-			fullTextIndexPutCallable.addTask(auth, requestInfo, connectionInfo);
+			AfterCommitManager.run("fullTextIndex", updatedInfos, requestInfo, () ->
+					new FullTextIndexPutCallable(updatedInfos).addTask(
+							auth, requestInfo, connectionInfo));
 		}
 
 		// リクエスト・メインスレッドキャッシュの更新スレッド実行
-		BDBClientInitMainThreadAfterCommitCallable initMainThreadCallable =
+		AfterCommitManager.run("initMainThread", updatedInfos, requestInfo, () ->
 				new BDBClientInitMainThreadAfterCommitCallable(updatedInfos,
-						originalServiceName);
-		initMainThreadCallable.addTask(auth, requestInfo, connectionInfo);
+						originalServiceName).addTask(auth, requestInfo, connectionInfo));
 		
 		// エントリー更新後に呼び出されるプラグイン
 		List<CallingAfterCommit> callingAfterCommitList = TaggingEnvUtil.getCallingAfterCommitList();
 		if (callingAfterCommitList != null) {
 			for (CallingAfterCommit callingAfterCommit : callingAfterCommitList) {
-				AfterCommitPluginCallable pluginCallable = 
-						new AfterCommitPluginCallable(updatedInfos, callingAfterCommit);
-				pluginCallable.addTask(auth, requestInfo, connectionInfo);
+				AfterCommitManager.run(callingAfterCommit.getClass().getSimpleName(),
+						updatedInfos, requestInfo, () ->
+						new AfterCommitPluginCallable(updatedInfos, callingAfterCommit).addTask(
+								auth, requestInfo, connectionInfo));
 			}
 		}
 		return true;

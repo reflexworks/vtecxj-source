@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,11 +31,15 @@ import jp.reflexworks.taggingservice.exception.HierarchyFormatException;
 import jp.reflexworks.taggingservice.exception.NoExistingEntryException;
 import jp.reflexworks.taggingservice.exception.OptimisticLockingException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
+import jp.reflexworks.taggingservice.exception.UpdateResultUnknownException;
 import jp.reflexworks.taggingservice.index.EntryManager;
+import jp.reflexworks.taggingservice.index.ManifestManager;
 import jp.reflexworks.taggingservice.model.UpdatedInfo;
 import jp.reflexworks.taggingservice.model.Value;
 import jp.reflexworks.taggingservice.plugin.CacheManager;
 import jp.reflexworks.taggingservice.requester.BDBClientServerConst.BDBResponseType;
+import jp.reflexworks.taggingservice.requester.BDBRequestOption;
+import jp.reflexworks.taggingservice.requester.BDBRequestOption.ResendType;
 import jp.reflexworks.taggingservice.requester.BDBRequester;
 import jp.reflexworks.taggingservice.requester.BDBRequesterUtil;
 import jp.reflexworks.taggingservice.service.BDBClientInitMainThreadManager;
@@ -151,7 +156,9 @@ public class BDBClientUpdateManager {
 
 		List<String> exclusionIdUris = new ArrayList<>();
 		List<UpdatedInfo> updatedInfos = new ArrayList<>();
-		boolean isDeletedReadEntryMap = false;
+		boolean isCommitted = false;
+		// 同じキーが2回指定されている場合はエラー
+		checkDuplicatedUri(entries);
 		try {
 			List<Link> mnfGetLinks = new ArrayList<>();
 			// まずCacheによる排他を行う
@@ -172,7 +179,7 @@ public class BDBClientUpdateManager {
 				exclusionIdUris.add(uri);
 
 				// ManifestサーバへのID取得リクエスト生成
-				Link mnfLink = createManifestLink(uri, null);
+				Link mnfLink = createManifestLink(uri, null, null);
 				mnfGetLinks.add(mnfLink);
 			}
 
@@ -212,6 +219,10 @@ public class BDBClientUpdateManager {
 							sb.append(" flg = ");
 							sb.append(flg);
 							logger.info(sb.toString());
+						}
+						if (isExisting) {
+							// 本体が失われている場合、やり直しても登録扱いとなるためエラーとする。
+							checkLostEntry(uri, currentId, auth, requestInfo, connectionInfo);
 						}
 						throw new OptimisticLockingException(
 								OptimisticLockingException.MSG_PREFIX + uri);
@@ -269,6 +280,18 @@ public class BDBClientUpdateManager {
 			EntryManager entryManager = new EntryManager();
 			List<EntryBase> tmpCurrentEntries = entryManager.getEntiesByIds(getEntryIds,
 					auth, requestInfo, connectionInfo);
+
+			// 更新・削除で現在のEntryが取得できない場合はエラー
+			Map<String, String> missingIds = new LinkedHashMap<>();
+			for (int i = 0; i < size; i++) {
+				Integer getCnt = getEntryCnt.get(i);
+				if (getCnt != null && tmpCurrentEntries.get(getCnt) == null) {
+					missingIds.put(entries.get(i).getMyUri(), mnfRespLinks.get(i)._$title);
+				}
+			}
+			if (!missingIds.isEmpty()) {
+				throwMissingEntry(missingIds, auth, requestInfo, connectionInfo);
+			}
 
 			Map<String, Value<EntryBase>> tmpReadEntryMap = BDBClientUtil.getTmpEntryMap(
 					serviceName, connectionInfo);
@@ -374,87 +397,344 @@ public class BDBClientUpdateManager {
 				}
 			}
 
-			// Entryサーバに登録更新リクエスト。
-			List<EntryBase> updateEntries = new ArrayList<>();
-			for (UpdatedInfo updatedInfo : updatedInfos) {
-				if (updatedInfo.getFlg() == OperationType.INSERT ||
-						updatedInfo.getFlg() == OperationType.UPDATE) {
-					updateEntries.add(updatedInfo.getUpdEntry());
-				}
+			boolean isConfirmedByRead = false;
+			try {
+				// Entryサーバに登録更新リクエスト。
+				// 同じIDの本体が既に存在する場合、更新後EntryのリビジョンはここでIDごと進められる。
+				entryManager.putEntries(updatedInfos, auth, requestInfo, connectionInfo);
+
+				// Manifestサーバに更新リクエスト。ここで更新が確定する。
+				isConfirmedByRead = putManifest(updatedInfos, auth, requestInfo, connectionInfo);
+
+			} catch (EntryDuplicatedException e) {
+				throw convertDuplicatedByIncrement(e, updatedInfos, increments);
 			}
-			entryManager.putEntries(updateEntries, auth, requestInfo, connectionInfo);
+			isCommitted = true;
 
-			// Manifestサーバに更新リクエスト。
-			FeedBase mnfReqPutFeed = TaggingEntryUtil.createAtomFeed();
-			List<Link> mnfPutLinks = new ArrayList<>();
-			mnfReqPutFeed.link = mnfPutLinks;
-			for (int i = 0; i < len; i++) {
-				OperationType flg = flgs.get(i);
-				boolean isDelete = (flg == OperationType.DELETE);
-				UpdatedInfo updatedInfo = updatedInfos.get(i);
-				EntryBase entry = null;
-				if (isDelete) {
-					entry = updatedInfo.getPrevEntry();
-				} else {
-					entry = updatedInfo.getUpdEntry();
-				}
-
-				// ID URI
-				String idUri = entry.getMyUri();
-				Link mnfLink = createManifestLink(idUri, entry.id, isDelete);
-				mnfPutLinks.add(mnfLink);
-				if (!isDelete) {
-					// Alias
-					List<String> aliases = entry.getAlternate();
-					if (aliases != null) {
-						for (String alias : aliases) {
-							mnfLink = createManifestLink(alias, entry.id, isDelete);
-							mnfPutLinks.add(mnfLink);
-						}
-					}
-				}
-			}
-			String mnfPutRequestUri = BDBClientUtil.getPutManifestUri();
-			String mnfPutMethod = METHOD_PUT;
-			requesterFeed.requestToManifest(
-					mnfPutRequestUri, mnfPutMethod, mnfReqPutFeed, serviceName,
-					requestInfo, connectionInfo);
-
-			// 更新時はReadEntryMapにもEntryを残さない。(大量データ登録時のメモリリーク防止)
-			deleteReadEntryMap(updatedInfos, serviceName, requestInfo, connectionInfo);
-			isDeletedReadEntryMap = true;
-			
-			// 登録完了後の同期処理 (サーバサイドJSに対応)
-			AfterCommitManager afterCommitManager = new AfterCommitManager();
-			afterCommitManager.sync(updatedInfos, originalServiceName, auth, systemContext);
-
-			// 登録完了後の非同期処理
-			// 認証情報はスーパーユーザ
-			AfterCommitCallable callable = new AfterCommitCallable(updatedInfos,
-					originalServiceName, indexBuffer != null);
-			ConnectionInfo sharingConnectionInfo = BDBClientUtil.copySharingConnectionInfo(
-					requestInfo, connectionInfo);
-			callable.addTask(systemContext.getAuth(), requestInfo, sharingConnectionInfo);
-			if (indexBuffer != null) {
-				// インデックス更新はバッファにためてまとめて行う
-				indexBuffer.add(updatedInfos);
-			}
+			// ここから先は更新が確定しているため、例外が発生しても更新の失敗としない。
+			afterCommit(updatedInfos, isConfirmedByRead, originalServiceName, indexBuffer, auth,
+					systemContext, requestInfo, connectionInfo);
 
 			return updatedInfos;
 
 		} finally {
 			// 排他の解除
 			for (String exclusionUri : exclusionIdUris) {
-				releaseExclusion(exclusionUri, systemContext);
+				try {
+					releaseExclusion(exclusionUri, systemContext);
+				} catch (IOException | TaggingException | RuntimeException e) {
+					logger.error(LogUtil.getRequestInfoStr(requestInfo) +
+							"[update] releaseExclusion failed. uri=" + exclusionUri, e);
+				}
 			}
 
 			// 一時メモリのクリア
 			BDBClientUtil.clearTmpEntryMap(serviceName, connectionInfo);
 			// 更新時はReadEntryMapにもEntryを残さない。(大量データ登録時のメモリリーク防止)
-			if (!isDeletedReadEntryMap) {
+			if (!isCommitted) {
 				deleteReadEntryMap(updatedInfos, serviceName, requestInfo, connectionInfo);
 			}
 		}
+	}
+
+	/**
+	 * 同じキーが2回指定されていないかチェックする.
+	 * @param entries Entryリスト
+	 * @throws OptimisticLockingException 同じキーが2回指定されている場合
+	 */
+	static void checkDuplicatedUri(List<EntryBase> entries) throws OptimisticLockingException {
+		Set<String> uris = new HashSet<>();
+		for (EntryBase entry : entries) {
+			String uri = entry.getMyUri();
+			if (!uris.add(uri)) {
+				throw new OptimisticLockingException(
+						OptimisticLockingException.MSG_PREFIX + uri);
+			}
+		}
+	}
+
+	/**
+	 * Entry本体が失われていないかチェックする.
+	 * @param uri キー
+	 * @param id ManifestのID
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	private void checkLostEntry(String uri, String id, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		List<EntryBase> currentEntries = new EntryManager().getEntiesByIds(List.of(id), auth,
+				requestInfo, connectionInfo);
+		if (currentEntries == null || currentEntries.isEmpty() || currentEntries.get(0) == null) {
+			throwMissingEntry(Map.of(uri, id), auth, requestInfo, connectionInfo);
+		}
+	}
+
+	/**
+	 * Entry本体が取得できない場合のエラー処理.
+	 * ManifestからIDを取得し直し、エラーの種類を判定する。
+	 * @param missingIds 本体が取得できなかったキーとID
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @throws OptimisticLockingException 他の更新により、IDが変わった場合
+	 * @throws IOException 本体が失われている場合。楽観的排他エラーとすると、やり直しが終わらないため区別する。
+	 */
+	private void throwMissingEntry(Map<String, String> missingIds, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		Map<String, String> currentIds = new ManifestManager().getEntryIdMap(
+				new ArrayList<>(missingIds.keySet()), auth, requestInfo, connectionInfo);
+		for (Map.Entry<String, String> mapEntry : missingIds.entrySet()) {
+			String uri = mapEntry.getKey();
+			if (!mapEntry.getValue().equals(currentIds.get(uri))) {
+				throw new OptimisticLockingException(
+						OptimisticLockingException.MSG_PREFIX + uri);
+			}
+		}
+		logger.error(LogUtil.getRequestInfoStr(requestInfo) +
+				"[update] The entry data is lost. ids=" + missingIds.values());
+		throw new IOException("The entry data is lost. Key = " +
+				missingIds.keySet().iterator().next());
+	}
+
+	/**
+	 * Manifestサーバに照合付き更新リクエスト.
+	 * @param updatedInfos 更新情報リスト
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 応答を受け取れず、Manifestを読んで更新の確定を確かめた場合true
+	 * @throws UpdateResultUnknownException 更新が確定したかどうか分からない場合
+	 */
+	private boolean putManifest(List<UpdatedInfo> updatedInfos, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		FeedBase reqFeed = TaggingEntryUtil.createAtomFeed();
+		reqFeed.link = createPutManifestLinks(updatedInfos);
+		BDBRequestOption option = new BDBRequestOption(ResendType.IDEMPOTENT);
+		try {
+			BDBRequester<FeedBase> requester = new BDBRequester<>(BDBResponseType.FEED);
+			requester.requestToManifest(BDBClientUtil.getPutIfMatchManifestUri(), METHOD_PUT,
+					reqFeed, auth.getServiceName(), requestInfo, connectionInfo, option);
+			return false;
+
+		} catch (IOException | TaggingException | RuntimeException e) {
+			if (!option.isMaybeDelivered()) {
+				// 更新は確定していない。
+				// 登録した本体を削除すると、同じリビジョンを使う他の更新の本体を消すことがあるため残す。
+				logger.info(LogUtil.getRequestInfoStr(requestInfo) +
+						"[update] Unused entries remain. ids=" + getUpdatedIds(updatedInfos));
+				throw e;
+			}
+
+			// 前の送信で更新が確定していることがある。
+			// 楽観的排他エラーとして返すと、更新がやり直され、加算の場合は二重に加算される。
+			String msg = LogUtil.getRequestInfoStr(requestInfo) +
+					"[update] The response from manifest server was lost. ids=" +
+					getUpdatedIds(updatedInfos);
+			if (isCommittedByRead(updatedInfos, auth, requestInfo, connectionInfo)) {
+				logger.warn(msg + " (The update has been committed.)", e);
+				return true;
+			}
+			logger.error(msg + " (The update result is unknown.)", e);
+			throw new UpdateResultUnknownException(UpdateResultUnknownException.MSG_PREFIX +
+					getIdUri(updatedInfos.get(0)));
+		}
+	}
+
+	/**
+	 * Manifestを読んで、更新が確定しているかどうか確かめる.
+	 * @param updatedInfos 更新情報リスト
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 更新が確定している場合true。確定していないか、分からない場合false。
+	 */
+	private boolean isCommittedByRead(List<UpdatedInfo> updatedInfos, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo) {
+		List<String> uris = new ArrayList<>();
+		for (UpdatedInfo updatedInfo : updatedInfos) {
+			uris.add(getIdUri(updatedInfo));
+		}
+		try {
+			return isCommitted(updatedInfos, new ManifestManager().getEntryIdMap(uris, auth,
+					requestInfo, connectionInfo));
+		} catch (IOException | TaggingException | RuntimeException e) {
+			logger.warn(LogUtil.getRequestInfoStr(requestInfo) +
+					"[isCommittedByRead] " + e.getClass().getName(), e);
+			return false;
+		}
+	}
+
+	/**
+	 * 更新が確定しているかどうか判定する.
+	 * @param updatedInfos 更新情報リスト
+	 * @param currentIds Manifestの現在のID。キー:ID URI
+	 * @return 登録・更新がすべて今回のIDで、削除がすべて存在しない場合true
+	 */
+	static boolean isCommitted(List<UpdatedInfo> updatedInfos, Map<String, String> currentIds) {
+		for (UpdatedInfo updatedInfo : updatedInfos) {
+			String currentId = currentIds.get(getIdUri(updatedInfo));
+			if (updatedInfo.getFlg() == OperationType.DELETE) {
+				if (!StringUtils.isBlank(currentId)) {
+					return false;
+				}
+			} else if (!updatedInfo.getUpdEntry().id.equals(currentId)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Manifestサーバへの更新情報を生成.
+	 * @param updatedInfos 更新情報リスト
+	 * @return Manifestサーバへの更新情報
+	 */
+	static List<Link> createPutManifestLinks(List<UpdatedInfo> updatedInfos) {
+		List<Link> links = new ArrayList<>();
+		for (UpdatedInfo updatedInfo : updatedInfos) {
+			OperationType flg = updatedInfo.getFlg();
+			if (flg == OperationType.DELETE) {
+				// 削除の場合、キーの部分に_deleteを指定する。
+				String prevId = updatedInfo.getPrevEntry().id;
+				links.add(createManifestLink(RequestParam.PARAM_DELETE, prevId, prevId));
+				continue;
+			}
+			// ID URI。現在のIDが期待するIDの場合だけ更新される。
+			EntryBase entry = updatedInfo.getUpdEntry();
+			String expectedId = null;
+			if (flg == OperationType.INSERT) {
+				expectedId = Constants.MANIFEST_NOT_EXIST;
+			} else {
+				expectedId = updatedInfo.getPrevEntry().id;
+			}
+			links.add(createManifestLink(getIdUri(updatedInfo), entry.id, expectedId));
+			// Alias
+			List<String> aliases = entry.getAlternate();
+			if (aliases != null) {
+				for (String alias : aliases) {
+					links.add(createManifestLink(alias, entry.id, null));
+				}
+			}
+		}
+		return links;
+	}
+
+	/**
+	 * 加算による登録で競合した場合、楽観的排他エラーに変換する.
+	 * 読み直せば加算できるため。
+	 * @param e データ重複エラー
+	 * @param updatedInfos 更新情報リスト
+	 * @param increments 加算フラグリスト (null可)
+	 * @return 加算による登録で競合した場合は楽観的排他エラー、それ以外は引数の例外
+	 */
+	static TaggingException convertDuplicatedByIncrement(EntryDuplicatedException e,
+			List<UpdatedInfo> updatedInfos, List<Boolean> increments) {
+		for (int i = 0; i < updatedInfos.size(); i++) {
+			UpdatedInfo updatedInfo = updatedInfos.get(i);
+			if (updatedInfo.getFlg() == OperationType.INSERT && isIncrement(increments, i)) {
+				String uri = getIdUri(updatedInfo);
+				if ((EntryDuplicatedException.MESSAGE + " " + uri).equals(e.getMessage())) {
+					return new OptimisticLockingException(
+							OptimisticLockingException.MSG_PREFIX + uri);
+				}
+			}
+		}
+		return e;
+	}
+
+	/**
+	 * 更新情報からID URIを取得.
+	 * @param updatedInfo 更新情報
+	 * @return ID URI
+	 */
+	static String getIdUri(UpdatedInfo updatedInfo) {
+		EntryBase entry = updatedInfo.getFlg() == OperationType.DELETE ?
+				updatedInfo.getPrevEntry() : updatedInfo.getUpdEntry();
+		return TaggingEntryUtil.getUriById(entry.id);
+	}
+
+	/**
+	 * 登録・更新後のIDリストを取得.
+	 * @param updatedInfos 更新情報リスト
+	 * @return IDリスト。削除は含まない。
+	 */
+	private List<String> getUpdatedIds(List<UpdatedInfo> updatedInfos) {
+		List<String> ids = new ArrayList<>();
+		for (UpdatedInfo updatedInfo : updatedInfos) {
+			if (updatedInfo.getFlg() != OperationType.DELETE) {
+				ids.add(updatedInfo.getUpdEntry().id);
+			}
+		}
+		return ids;
+	}
+
+	/**
+	 * 更新が確定した後の処理.
+	 * 例外が発生しても更新の失敗とせず、エラーログを出力して残りの処理を行う。
+	 * @param updatedInfos 更新情報リスト
+	 * @param isConfirmedByRead Manifestを読んで更新の確定を確かめた場合true
+	 * @param originalServiceName 実行元サービス名
+	 * @param indexBuffer インデックス更新をまとめて行う場合に指定するバッファ (nullの場合は更新ごとに行う)
+	 * @param auth 認証情報
+	 * @param systemContext SystemContext
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	private void afterCommit(List<UpdatedInfo> updatedInfos, boolean isConfirmedByRead,
+			String originalServiceName, DeleteFolderIndexBuffer indexBuffer,
+			ReflexAuthentication auth, SystemContext systemContext,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo) {
+		// 更新時はReadEntryMapにもEntryを残さない。(大量データ登録時のメモリリーク防止)
+		AfterCommitManager.run("deleteReadEntryMap", updatedInfos, requestInfo, () ->
+				deleteReadEntryMap(updatedInfos, auth.getServiceName(), requestInfo,
+						connectionInfo));
+
+		// 登録完了後の同期処理 (サーバサイドJSに対応)
+		AfterCommitManager.run("sync", updatedInfos, requestInfo, () ->
+				new AfterCommitManager().sync(updatedInfos, originalServiceName, auth,
+						systemContext));
+
+		// 登録完了後の非同期処理
+		// 認証情報はスーパーユーザ
+		AfterCommitManager.run("async", updatedInfos, requestInfo, () -> {
+			AfterCommitCallable callable = new AfterCommitCallable(updatedInfos,
+					originalServiceName, indexBuffer != null);
+			if (isConfirmedByRead && isDeleteOnly(updatedInfos)) {
+				// 他の更新が削除した場合と区別できない。更新前Entryの削除を2回実行すると、
+				// 同じキーで登録し直されたEntryを削除することがあるため、削除しない。
+				logger.warn(LogUtil.getRequestInfoStr(requestInfo) +
+						"[update] Unused entries may remain. uris=" +
+						updatedInfos.stream().map(info -> info.getPrevEntry().id).toList());
+				callable.skipDeletePrevEntry();
+			}
+			ConnectionInfo sharingConnectionInfo = BDBClientUtil.copySharingConnectionInfo(
+					requestInfo, connectionInfo);
+			callable.addTask(systemContext.getAuth(), requestInfo, sharingConnectionInfo);
+		});
+
+		if (indexBuffer != null) {
+			// インデックス更新はバッファにためてまとめて行う
+			AfterCommitManager.run("indexBuffer", updatedInfos, requestInfo, () ->
+					indexBuffer.add(updatedInfos));
+		}
+	}
+
+	/**
+	 * 削除だけの更新かどうか.
+	 * @param updatedInfos 更新情報リスト
+	 * @return 削除だけの場合true
+	 */
+	static boolean isDeleteOnly(List<UpdatedInfo> updatedInfos) {
+		for (UpdatedInfo updatedInfo : updatedInfos) {
+			if (updatedInfo.getFlg() != OperationType.DELETE) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -1089,9 +1369,8 @@ public class BDBClientUpdateManager {
 						return null;
 					}
 	
-				} catch (IOException e) {
-					// リトライ判定、入力エラー判定
-					BDBClientUtil.convertError(e, Constants.DELETE, requestInfo);
+				} catch (OptimisticLockingException | UpdateResultUnknownException e) {
+					// 排他エラーの場合リトライ。削除は何度行っても結果が変わらないため、更新結果不明の場合もリトライする。
 					if (r >= numRetries) {
 						// リトライ対象だがリトライ回数を超えた場合
 						throw e;
@@ -1102,8 +1381,9 @@ public class BDBClientUpdateManager {
 					}
 					BDBClientUtil.sleep(waitMillis + r * 10);
 	
-				} catch (OptimisticLockingException e) {
-					// 排他エラーの場合リトライ
+				} catch (IOException e) {
+					// リトライ判定、入力エラー判定
+					BDBClientUtil.convertError(e, Constants.DELETE, requestInfo);
 					if (r >= numRetries) {
 						// リトライ対象だがリトライ回数を超えた場合
 						throw e;
@@ -1240,7 +1520,7 @@ public class BDBClientUpdateManager {
 	 * @param i 添字
 	 * @return 加算Entryの場合true
 	 */
-	private boolean isIncrement(List<Boolean> increments, int i) {
+	private static boolean isIncrement(List<Boolean> increments, int i) {
 		return increments != null && i < increments.size() &&
 				Boolean.TRUE.equals(increments.get(i));
 	}
@@ -1331,28 +1611,15 @@ public class BDBClientUpdateManager {
 	 * Manifestサーバへの情報を生成.
 	 * @param uri URI
 	 * @param id ID
+	 * @param expectedId 期待する現在のID。照合しない場合null。
 	 * @return Manifestサーバへの情報
 	 */
-	private Link createManifestLink(String uri, String id) {
-		return createManifestLink(uri, id, false);
-	}
-
-	/**
-	 * Manifestサーバへの情報を生成.
-	 * @param uri URI
-	 * @param id ID
-	 * @return Manifestサーバへの情報
-	 */
-	private Link createManifestLink(String uri, String id, boolean isDelete) {
+	private static Link createManifestLink(String uri, String id, String expectedId) {
 		Link mnfLink = new Link();
 		mnfLink._$rel = Link.REL_SELF;
-		if (!isDelete) {
-			mnfLink._$href = uri;
-		} else {
-			// 削除の場合、キーの部分に_deleteを指定する。
-			mnfLink._$href = RequestParam.PARAM_DELETE;
-		}
+		mnfLink._$href = uri;
 		mnfLink._$title = id;
+		mnfLink._$type = expectedId;
 		return mnfLink;
 	}
 

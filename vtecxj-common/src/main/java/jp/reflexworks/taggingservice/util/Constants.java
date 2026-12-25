@@ -324,6 +324,9 @@ public interface Constants extends AtomConst {
 	/** リクエストヘッダ : ENTRYバイト長 */
 	public static final String HEADER_ENTRY_LENGTH = "X-ENTRY-LENGTH";
 
+	/** Manifestの照合付き更新で、キーが存在しないことを期待する場合の値。(IDは/で始まるため重複しない) */
+	public static final String MANIFEST_NOT_EXIST = "_notexist";
+
 	/** リクエストヘッダの値区切り文字 */
 	public static final String HEADER_VALUE_SEPARATOR = ";";
 

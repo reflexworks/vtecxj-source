@@ -1,12 +1,15 @@
 package jp.reflexworks.taggingservice.bdb;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.sleepycat.bind.EntryBinding;
 import com.sleepycat.je.DatabaseException;
+import com.sleepycat.je.OperationStatus;
 
 import jp.reflexworks.atom.entry.FeedBase;
 import jp.reflexworks.taggingservice.api.ConnectionInfo;
@@ -21,6 +24,7 @@ import jp.reflexworks.taggingservice.model.FetchInfo;
 import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.PointerUtil;
+import jp.reflexworks.taggingservice.util.ReflexBDBCheckUtil;
 import jp.reflexworks.taggingservice.util.ReflexBDBLogUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
@@ -159,6 +163,163 @@ public class BDBEntryManager {
 				if (logger.isInfoEnabled()) {
 					logger.info(LogUtil.getRequestInfoStr(requestInfo) +
 							"[delete] " + ReflexBDBLogUtil.getRetryLog(e, r));
+				}
+				BDBUtil.sleep(waitMillis + r * 10);
+			}
+		}
+		throw new IllegalStateException("Unreachable code.");
+	}
+
+	/**
+	 * Entry登録.
+	 * 既に存在する場合は上書きしない。
+	 * @param namespace 名前空間
+	 * @param id ID
+	 * @param data Entryのバイト配列データ
+	 * @param serviceName サービス名(ログ用)
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 登録した場合true、既に存在する場合false
+	 */
+	public boolean putIfAbsent(String namespace, String id, byte[] data, String serviceName,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		if (StringUtils.isBlank(id)) {
+			throw new IllegalParameterException("ID is required.");
+		}
+		if (data == null || data.length == 0) {
+			throw new IllegalParameterException("Entry data is required.");
+		}
+		// Entryの最大サイズチェック
+		ReflexBDBCheckUtil.checkEntryMaxBytes(data, id);
+
+		int numRetries = BDBEnvUtil.getBDBRetryCount();
+		int waitMillis = BDBEnvUtil.getBDBRetryWaitmillis();
+		for (int r = 0; r <= numRetries; r++) {
+			try {
+				// BDB環境情報取得
+				BDBEnv bdbEnv = getBDBEnvByNamespace(namespace, true);
+
+				BDBDatabase dbEntry = bdbEnv.getDb(BDBEntryConst.DB_ENTRY);
+				ByteArrayBinding byteArrayBinding = BDBUtil.getByteArrayBinding();
+
+				// トランザクション開始
+				BDBTransaction bdbTxn = bdbEnv.beginTransaction();
+				try {
+					BDBPutNoOverwrite<byte[]> bdbPut = new BDBPutNoOverwrite<>();
+					OperationStatus status = bdbPut.putNoOverwrite(serviceName, bdbTxn,
+							dbEntry, byteArrayBinding, id, data, requestInfo, connectionInfo);
+
+					// コミット
+					bdbTxn.commit();
+					bdbTxn = null;
+					return status != OperationStatus.KEYEXIST;
+
+				} finally {
+					if (bdbTxn != null) {
+						try {
+							bdbTxn.abort();
+						} catch (DatabaseException e) {
+							logger.warn(LogUtil.getRequestInfoStr(requestInfo) +
+									"[putIfAbsent] " + e.getClass().getName(), e);
+						}
+					}
+				}
+
+			} catch (DatabaseException e) {
+				// リトライ判定、入力エラー判定
+				BDBUtil.convertError(e, id, requestInfo);
+				if (r >= numRetries) {
+					// リトライ対象だがリトライ回数を超えた場合
+					BDBUtil.convertIOError(e, id);
+				}
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) +
+							"[putIfAbsent] " + ReflexBDBLogUtil.getRetryLog(e, r));
+				}
+				BDBUtil.sleep(waitMillis + r * 10);
+			}
+		}
+		throw new IllegalStateException("Unreachable code.");
+	}
+
+	/**
+	 * Entry削除.
+	 * ハッシュ値の指定がある場合、格納されているデータのハッシュ値と一致するときだけ削除する。
+	 * @param namespace 名前空間
+	 * @param id ID
+	 * @param hash 格納されているデータのSHA-256ハッシュ値(16進数)。照合しない場合null。
+	 * @param serviceName サービス名(ログ用)
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 削除した場合、または既に存在しない場合true。ハッシュ値が異なるため削除しなかった場合false。
+	 */
+	public boolean deleteIfMatch(String namespace, String id, String hash, String serviceName,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		if (StringUtils.isBlank(hash)) {
+			delete(namespace, id, serviceName, requestInfo, connectionInfo);
+			return true;
+		}
+		if (StringUtils.isBlank(id)) {
+			throw new IllegalParameterException("ID is required.");
+		}
+
+		int numRetries = BDBEnvUtil.getBDBRetryCount();
+		int waitMillis = BDBEnvUtil.getBDBRetryWaitmillis();
+		for (int r = 0; r <= numRetries; r++) {
+			try {
+				// BDB環境情報取得
+				BDBEnv bdbEnv = getBDBEnvByNamespace(namespace, true);
+
+				BDBDatabase dbEntry = bdbEnv.getDb(BDBEntryConst.DB_ENTRY);
+
+				// トランザクション開始
+				BDBTransaction bdbTxn = bdbEnv.beginTransaction();
+				try {
+					// 照合から削除までの間に登録し直されないよう、書き込みロック付きで読む。
+					BDBGet<byte[]> bdbGet = new BDBGet<>();
+					byte[] currentData = bdbGet.get(serviceName, bdbTxn, dbEntry,
+							BDBUtil.getByteArrayBinding(), BDBUtil.getLockModeRMW(), id,
+							requestInfo, connectionInfo);
+					if (currentData == null) {
+						return true;
+					}
+					if (!MessageDigest.isEqual(
+							BDBEntryUtil.getHash(currentData).getBytes(StandardCharsets.UTF_8),
+							hash.getBytes(StandardCharsets.UTF_8))) {
+						return false;
+					}
+					BDBDelete bdbDelete = new BDBDelete();
+					bdbDelete.delete(serviceName, bdbTxn, dbEntry, id,
+							requestInfo, connectionInfo);
+
+					// コミット
+					bdbTxn.commit();
+					bdbTxn = null;
+					return true;
+
+				} finally {
+					if (bdbTxn != null) {
+						try {
+							bdbTxn.abort();
+						} catch (DatabaseException e) {
+							logger.warn(LogUtil.getRequestInfoStr(requestInfo) +
+									"[deleteIfMatch] " + e.getClass().getName(), e);
+						}
+					}
+				}
+
+			} catch (DatabaseException e) {
+				// リトライ判定、入力エラー判定
+				BDBUtil.convertError(e, id, requestInfo);
+				if (r >= numRetries) {
+					// リトライ対象だがリトライ回数を超えた場合
+					BDBUtil.convertIOError(e, id);
+				}
+				if (logger.isInfoEnabled()) {
+					logger.info(LogUtil.getRequestInfoStr(requestInfo) +
+							"[deleteIfMatch] " + ReflexBDBLogUtil.getRetryLog(e, r));
 				}
 				BDBUtil.sleep(waitMillis + r * 10);
 			}

@@ -276,6 +276,7 @@ public class ManifestServlet extends ReflexServlet {
 			Object retObj = null;
 
 			// PUT /b/?_index リクエストデータにFeed
+			// PUT /b/?_putifmatch リクエストデータにFeed (照合付き更新)
 			// PUT /b/?_backup BDBバックアップ
 
 			if (param.getOption(ManifestRequestParam.PARAM_INDEX) != null) {
@@ -288,6 +289,14 @@ public class ManifestServlet extends ReflexServlet {
 					throw new IllegalParameterException("Feed is required.");
 				}
 				reflexContext.put(feed);
+				retObj = createMessageFeed("Updated.");
+
+			} else if (param.getOption(ManifestRequestParam.PARAM_PUTIFMATCH) != null) {
+				// 照合付き更新
+				if (logger.isTraceEnabled()) {
+					logger.debug(LogUtil.getRequestInfoStr(requestInfo) + "putIfMatch");
+				}
+				reflexContext.putIfMatch(req.getFeed());
 				retObj = createMessageFeed("Updated.");
 
 			} else if (param.getOption(ManifestRequestParam.PARAM_BACKUP) != null) {

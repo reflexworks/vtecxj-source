@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import com.sleepycat.bind.EntryBinding;
 import com.sleepycat.bind.tuple.StringBinding;
 import com.sleepycat.je.DatabaseException;
+import com.sleepycat.je.OperationStatus;
 
 import jp.reflexworks.atom.entry.FeedBase;
 import jp.reflexworks.atom.entry.Link;
@@ -21,11 +23,14 @@ import jp.reflexworks.taggingservice.api.RequestType;
 import jp.reflexworks.taggingservice.context.ManifestContext;
 import jp.reflexworks.taggingservice.env.BDBEnvManager;
 import jp.reflexworks.taggingservice.env.BDBEnvUtil;
+import jp.reflexworks.taggingservice.exception.EntryDuplicatedException;
 import jp.reflexworks.taggingservice.exception.IllegalParameterException;
+import jp.reflexworks.taggingservice.exception.OptimisticLockingException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.model.BDBCondition;
 import jp.reflexworks.taggingservice.model.FetchInfo;
 import jp.reflexworks.taggingservice.model.ManifestRequestParam;
+import jp.reflexworks.taggingservice.util.Constants;
 import jp.reflexworks.taggingservice.util.IndexUtil;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.PointerUtil;
@@ -54,6 +59,79 @@ public class ManifestManager {
 	public void put(String namespace, FeedBase feed, String serviceName,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		updateManifest(namespace, getManifestMap(feed), null, serviceName,
+				requestInfo, connectionInfo);
+	}
+
+	/**
+	 * マニフェスト照合付き更新.
+	 * 同じトランザクションの中で現在のIDを照合し、1件でも期待するIDと異なる場合は全体を更新しない。
+	 * @param namespace 名前空間
+	 * @param feed Feed
+	 *             登録・更新 : <link rel="self" href={キー} title={新しいID} type={期待するID} />
+	 *                          登録の場合、typeにConstants.MANIFEST_NOT_EXISTを指定する。
+	 *             エイリアス : <link rel="self" href={エイリアス} title={新しいID} /> (照合しない)
+	 *             削除 : <link rel="self" href="_delete" title={ID} type={ID} />
+	 * @param serviceName サービス名(ログ用)
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 */
+	public void putIfMatch(String namespace, FeedBase feed, String serviceName,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		Map<String, List<String>> manifestMap = getManifestMap(feed);
+		updateManifest(namespace, manifestMap, getExpectedMap(feed, manifestMap), serviceName,
+				requestInfo, connectionInfo);
+	}
+
+	/**
+	 * 照合情報を取得.
+	 * デッドロックを減らすため、キー順に並べる。
+	 * @param feed Feed
+	 * @param manifestMap マニフェストマップ　キー:ID、値:マニフェストリスト
+	 * @return 照合情報　キー:ID URIのマニフェスト
+	 */
+	private TreeMap<String, ExpectedId> getExpectedMap(FeedBase feed,
+			Map<String, List<String>> manifestMap) {
+		TreeMap<String, ExpectedId> expectedMap = new TreeMap<>();
+		for (Link link : feed.link) {
+			String id = link._$title;
+			String expectedId = link._$type;
+			String idUri = TaggingEntryUtil.getUriById(id);
+			boolean isDelete = RequestType.PARAM_DELETE.equals(link._$href);
+			if (!isDelete && !link._$href.equals(idUri)) {
+				// エイリアスは照合しない
+				if (!StringUtils.isBlank(expectedId)) {
+					throw new IllegalParameterException(
+							"Feed.link._$type cannot be specified for alias. " + link._$href);
+				}
+				continue;
+			}
+			if (StringUtils.isBlank(expectedId)) {
+				throw new IllegalParameterException("Feed.link._$type is required. " + id);
+			}
+			if (isDelete && !expectedId.equals(id)) {
+				throw new IllegalParameterException("Feed.link._$type is invalid. " + id);
+			}
+			ExpectedId prev = expectedMap.put(BDBUtil.getManifestUri(idUri),
+					new ExpectedId(idUri, id, expectedId, isDelete));
+			if (prev != null) {
+				throw new IllegalParameterException("Duplicated key. " + idUri);
+			}
+		}
+		// 照合の漏れがある場合はエラー
+		if (expectedMap.size() != manifestMap.size()) {
+			throw new IllegalParameterException("Feed.link of ID URI is required.");
+		}
+		return expectedMap;
+	}
+
+	/**
+	 * リクエストからマニフェストマップを取得.
+	 * @param feed Feed
+	 * @return マニフェストマップ　キー:ID、値:マニフェストリスト
+	 */
+	private Map<String, List<String>> getManifestMap(FeedBase feed) {
 		if (feed == null) {
 			throw new IllegalParameterException("Feed is required.");
 		}
@@ -83,7 +161,7 @@ public class ManifestManager {
 			}
 		}
 
-		updateManifest(namespace, manifestMap, serviceName, requestInfo, connectionInfo);
+		return manifestMap;
 	}
 
 	/**
@@ -91,12 +169,13 @@ public class ManifestManager {
 	 * @param namespace 名前空間
 	 * @param idUri キー
 	 * @param manifestMap マニフェストマップ　キー:ID、値:マニフェストリスト
+	 * @param expectedMap 照合情報。照合しない場合null。
 	 * @param serviceName サービス名(ログ用)
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 */
 	private void updateManifest(String namespace, Map<String, List<String>> manifestMap,
-			String serviceName, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+			TreeMap<String, ExpectedId> expectedMap, String serviceName, RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		int numRetries = BDBEnvUtil.getBDBRetryCount();
 		int waitMillis = BDBEnvUtil.getBDBRetryWaitmillis();
@@ -112,6 +191,15 @@ public class ManifestManager {
 				// トランザクション開始
 				BDBTransaction bdbTxn = bdbEnv.beginTransaction();
 				try {
+					if (expectedMap != null) {
+						// 書き込みの前に全件を照合する
+						for (Map.Entry<String, ExpectedId> mapEntry : expectedMap.entrySet()) {
+							id = mapEntry.getValue().id;
+							checkExpectedId(bdbTxn, dbManifest, mapEntry.getKey(),
+									mapEntry.getValue(), serviceName, requestInfo, connectionInfo);
+						}
+					}
+
 					for (Map.Entry<String, List<String>> mapEntry : manifestMap.entrySet()) {
 						id = mapEntry.getKey();
 						List<String> manifests = mapEntry.getValue();
@@ -151,6 +239,64 @@ public class ManifestManager {
 			}
 		}
 		throw new IllegalStateException("Unreachable code.");
+	}
+
+	/**
+	 * 現在のIDを照合する.
+	 * 新規登録の場合、存在しないキーはロックできないため、ここで登録する。
+	 * @param bdbTxn トランザクション
+	 * @param db マニフェストテーブル
+	 * @param manifestUri ID URIのマニフェスト
+	 * @param expected 照合情報
+	 * @param serviceName サービス名(ログ用)
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @throws EntryDuplicatedException 登録で、別のIDが既に存在する場合
+	 * @throws OptimisticLockingException 更新・削除で、現在のIDが期待するIDと異なる場合
+	 */
+	private void checkExpectedId(BDBTransaction bdbTxn, BDBDatabase db, String manifestUri,
+			ExpectedId expected, String serviceName, RequestInfo requestInfo,
+			ConnectionInfo connectionInfo)
+	throws TaggingException {
+		boolean isInsert = Constants.MANIFEST_NOT_EXIST.equals(expected.expectedId);
+		StringBinding stringBinding = BDBUtil.getStringBinding();
+		BDBGet<String> bdbGet = new BDBGet<>();
+		String currentId = bdbGet.get(serviceName, bdbTxn, db, stringBinding,
+				BDBUtil.getLockModeRMW(), manifestUri, requestInfo, connectionInfo);
+		if (isInsert && currentId == null) {
+			BDBPutNoOverwrite<String> bdbPut = new BDBPutNoOverwrite<>();
+			OperationStatus status = bdbPut.putNoOverwrite(serviceName, bdbTxn, db,
+					stringBinding, manifestUri, expected.id, requestInfo, connectionInfo);
+			if (status != OperationStatus.KEYEXIST) {
+				return;
+			}
+			// 読み取りの後に登録された。
+			currentId = bdbGet.get(serviceName, bdbTxn, db, stringBinding,
+					BDBUtil.getLockModeRMW(), manifestUri, requestInfo, connectionInfo);
+		}
+
+		if (expected.expectedId.equals(currentId)) {
+			return;
+		}
+		if (!expected.isDelete && expected.id.equals(currentId)) {
+			// 自分の再送
+			if (logger.isInfoEnabled()) {
+				logger.info(LogUtil.getRequestInfoStr(requestInfo) +
+						"[checkExpectedId] already updated. id=" + expected.id);
+			}
+			return;
+		}
+		if (logger.isInfoEnabled()) {
+			logger.info(LogUtil.getRequestInfoStr(requestInfo) +
+					"[checkExpectedId] unmatch. id=" + expected.id + " expectedId=" +
+					expected.expectedId + " currentId=" + currentId);
+		}
+		if (isInsert) {
+			throw new EntryDuplicatedException(
+					EntryDuplicatedException.MESSAGE + " " + expected.idUri);
+		}
+		throw new OptimisticLockingException(
+				OptimisticLockingException.MSG_PREFIX + expected.idUri);
 	}
 
 	/**
@@ -557,6 +703,34 @@ public class ManifestManager {
 		BDBEnvManager bdbEnvManager = new BDBEnvManager();
 		return bdbEnvManager.getBDBEnvByNamespace(ManifestConst.DB_NAMES,
 				namespace, isCreate, setAccesstime);
+	}
+
+	/**
+	 * 照合情報.
+	 */
+	private static class ExpectedId {
+		/** ID URI */
+		private final String idUri;
+		/** 新しいID (削除の場合は削除するID) */
+		private final String id;
+		/** 期待するID */
+		private final String expectedId;
+		/** 削除の場合true */
+		private final boolean isDelete;
+
+		/**
+		 * コンストラクタ
+		 * @param idUri ID URI
+		 * @param id 新しいID (削除の場合は削除するID)
+		 * @param expectedId 期待するID
+		 * @param isDelete 削除の場合true
+		 */
+		private ExpectedId(String idUri, String id, String expectedId, boolean isDelete) {
+			this.idUri = idUri;
+			this.id = id;
+			this.expectedId = expectedId;
+			this.isDelete = isDelete;
+		}
 	}
 
 }

@@ -2,6 +2,7 @@ package jp.reflexworks.taggingservice.requester;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.util.Date;
 import java.util.List;
@@ -63,6 +64,25 @@ public class BDBRequester<T> {
 			FeedBase reqFeed, String serviceName,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return requestToManifest(requestUri, method, reqFeed, serviceName, requestInfo,
+				connectionInfo, null);
+	}
+
+	/**
+	 * Manifestサーバへのリクエスト処理.
+	 * @param requestUri サーブレットパスより後のURL
+	 * @param method リクエストメソッド
+	 * @param reqFeed 送信するFeed
+	 * @param serviceName サービス名
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @param option 再送方法。指定しない場合null。
+	 * @return レスポンス情報
+	 */
+	public BDBResponseInfo<T> requestToManifest(String requestUri, String method,
+			FeedBase reqFeed, String serviceName,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo, BDBRequestOption option)
+	throws IOException, TaggingException {
 		// リクエスト先を取得
 		String url = BDBRequesterUtil.getMnfServerUrl(serviceName,
 				requestInfo, connectionInfo);
@@ -72,8 +92,33 @@ public class BDBRequester<T> {
 		String urlStr = editRequestUrl(url, requestUri);
 		FeedTemplateMapper mapper = TaggingEnvUtil.getAtomResourceMapper();
 		// 暗号化・復号化なし
-		return requestByUrl(urlStr, method, reqFeed, null, null, null, null, mapper,
-				serviceName, requestInfo, connectionInfo);
+		String namespace = BDBRequesterUtil.getNamespace(serviceName, requestInfo,
+				connectionInfo);
+		return requestByUrl(urlStr, method, reqFeed, namespace, null, null, null, null, mapper,
+				serviceName, requestInfo, connectionInfo, option);
+	}
+
+	/**
+	 * BDBサーバへのリクエスト処理.
+	 * @param bdbServerUrl BDBサーバURL
+	 * @param requestUri サーブレットパスより後のURL
+	 * @param method リクエストメソッド
+	 * @param reqObj 送信するオブジェクト (Feed or Entryリスト)
+	 * @param mapper FeedTemplateMapper
+	 * @param serviceName サービス名
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @param option 再送方法
+	 * @return レスポンス情報
+	 */
+	public BDBResponseInfo<T> request(String bdbServerUrl, String requestUri,
+			String method, Object reqObj, FeedTemplateMapper mapper, String serviceName,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo, BDBRequestOption option)
+	throws IOException, TaggingException {
+		String namespace = BDBRequesterUtil.getNamespace(serviceName, requestInfo,
+				connectionInfo);
+		return requestByUrl(editRequestUrl(bdbServerUrl, requestUri), method, reqObj, namespace,
+				null, null, null, null, mapper, serviceName, requestInfo, connectionInfo, option);
 	}
 
 	/**
@@ -195,6 +240,33 @@ public class BDBRequester<T> {
 			FeedTemplateMapper mapper, String serviceName, RequestInfo requestInfo,
 			ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
+		return requestByUrl(urlStr, method, reqObj, namespace, sid, distkeyItem, distkeyValue,
+				additionalHeaders, mapper, serviceName, requestInfo, connectionInfo, null);
+	}
+
+	/**
+	 * BDBサーバへのリクエスト処理.
+	 * @param urlStr URL
+	 * @param method リクエストメソッド
+	 * @param reqObj 送信するオブジェクト
+	 * @param namespace 名前空間
+	 * @param sid SID
+	 * @param distkeyItem DISTKEY項目
+	 * @param distkeyValue DISTKEYの値
+	 * @param additionalHeaders 追加リクエストヘッダ
+	 * @param mapper FeedTemplateMapper
+	 * @param serviceName サービス名
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @param option 再送方法。指定しない場合null。
+	 * @return レスポンス情報
+	 */
+	BDBResponseInfo<T> requestByUrl(String urlStr, String method, Object reqObj,
+			String namespace, String sid, String distkeyItem, String distkeyValue,
+			Map<String, String> additionalHeaders,
+			FeedTemplateMapper mapper, String serviceName, RequestInfo requestInfo,
+			ConnectionInfo connectionInfo, BDBRequestOption option)
+	throws IOException, TaggingException {
 		// リクエストデータにEntryを指定している場合、暗号化を行う。
 		boolean isEncrypt = false;
 		boolean isPutEntry = false;
@@ -210,7 +282,7 @@ public class BDBRequester<T> {
 
 		return requestByUrlProc(urlStr, method, reqObj, namespace, sid, distkeyItem,
 				distkeyValue, additionalHeaders, isEncrypt, isPutEntry, mapper, serviceName,
-				requestInfo, connectionInfo);
+				requestInfo, connectionInfo, option);
 	}
 
 	/**
@@ -229,13 +301,15 @@ public class BDBRequester<T> {
 	 * @param serviceName サービス名
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
+	 * @param option 再送方法。指定しない場合null。
 	 * @return レスポンス情報
 	 */
 	private BDBResponseInfo<T> requestByUrlProc(String urlStr, String method,
 			Object reqObj, String namespace, String sid, String distkeyItem,
 			String distkeyValue, Map<String, String> additionalHeaders,
 			boolean isEncrypt, boolean isPutEntry, FeedTemplateMapper mapper,
-			String serviceName, RequestInfo requestInfo, ConnectionInfo connectionInfo)
+			String serviceName, RequestInfo requestInfo, ConnectionInfo connectionInfo,
+			BDBRequestOption option)
 	throws IOException, TaggingException {
 		// BDBサーバにリクエスト
 		try {
@@ -298,7 +372,10 @@ public class BDBRequester<T> {
 
 					// リクエスト
 					HttpURLConnection http = null;
-					if (inputData == null && reqStream != null) {
+					if (option != null) {
+						http = prepareWithoutAutoResend(requester, urlStr, method, inputData,
+								reqHeader, timeoutMillis);
+					} else if (inputData == null && reqStream != null) {
 						http = requester.prepare(urlStr, method, reqStream,
 								reqHeader, timeoutMillis);
 					} else {
@@ -327,6 +404,9 @@ public class BDBRequester<T> {
 
 					if (status < 400) {
 						// 成功
+						if (option != null) {
+							option.setDelivered();
+						}
 						T data = null;
 						Map<String, String> respHeaders = BDBRequesterUtil.getResponseHeaders(http);
 						if (status != HttpStatus.SC_NO_CONTENT) {
@@ -400,7 +480,14 @@ public class BDBRequester<T> {
 						logger.debug(sb.toString());
 					}
 					// リトライ判定、入力エラー判定
-					BDBClientUtil.convertError(e, method, requestInfo);
+					if (option != null) {
+						option.addFailure(e);
+						if (!option.isRetry(e)) {
+							throw e;
+						}
+					} else {
+						BDBClientUtil.convertError(e, method, requestInfo);
+					}
 					if (r >= numRetries) {
 						// リトライ対象だがリトライ回数を超えた場合
 						throw e;
@@ -426,6 +513,39 @@ public class BDBRequester<T> {
 
 		// 通らない
 		throw new IllegalStateException("Unreachable code generates internal error");
+	}
+
+	/**
+	 * リクエスト送信.
+	 * リクエストデータの長さを指定することで、HttpURLConnectionによる自動の再送が行われないようにする。
+	 * @param requester Requester
+	 * @param urlStr URL
+	 * @param method リクエストメソッド (PUT)
+	 * @param inputData リクエストデータ
+	 * @param reqHeader リクエストヘッダ
+	 * @param timeoutMillis タイムアウト時間(ミリ秒)
+	 * @return HttpURLConnection
+	 */
+	private HttpURLConnection prepareWithoutAutoResend(Requester requester, String urlStr,
+			String method, byte[] inputData, Map<String, String> reqHeader, int timeoutMillis)
+	throws IOException {
+		if (inputData == null) {
+			throw new IllegalArgumentException("Request data is required.");
+		}
+		HttpURLConnection http = requester.beforeConnection(urlStr, method, reqHeader,
+				timeoutMillis);
+		http.setDoOutput(true);
+		http.setFixedLengthStreamingMode(inputData.length);
+		try {
+			http.connect();
+			try (OutputStream out = http.getOutputStream()) {
+				out.write(inputData);
+			}
+		} catch (IOException e) {
+			http.disconnect();
+			throw e;
+		}
+		return http;
 	}
 
 	/**
@@ -504,7 +624,7 @@ public class BDBRequester<T> {
 		}
 		boolean isPutEntry = false;
 		return requestByUrlProc(urlStr, method, null, namespace, null, null, null, null,
-				isEncrypt, isPutEntry, mapper, serviceName, requestInfo, connectionInfo);
+				isEncrypt, isPutEntry, mapper, serviceName, requestInfo, connectionInfo, null);
 	}
 
 }

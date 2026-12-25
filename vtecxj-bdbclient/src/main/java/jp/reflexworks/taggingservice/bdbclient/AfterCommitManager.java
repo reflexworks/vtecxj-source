@@ -1,10 +1,15 @@
 package jp.reflexworks.taggingservice.bdbclient;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import jp.reflexworks.atom.entry.EntryBase;
 import jp.reflexworks.taggingservice.api.ReflexAuthentication;
+import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.model.UpdatedInfo;
@@ -13,12 +18,49 @@ import jp.reflexworks.taggingservice.plugin.UserManager;
 import jp.reflexworks.taggingservice.sys.SystemAuthentication;
 import jp.reflexworks.taggingservice.sys.SystemContext;
 import jp.reflexworks.taggingservice.util.Constants;
+import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.sourceforge.reflex.util.StringUtils;
 
 /**
  * コミット後の同期処理
  */
 public class AfterCommitManager {
+
+	/** ロガー. */
+	private static Logger logger = LoggerFactory.getLogger(AfterCommitManager.class);
+
+	/**
+	 * コミット後の処理.
+	 */
+	interface Proc {
+		/**
+		 * 処理を実行.
+		 */
+		void run() throws IOException, TaggingException;
+	}
+
+	/**
+	 * コミット後の処理を実行.
+	 * 更新は確定しているため、例外が発生しても更新の失敗とせず、エラーログを出力する。
+	 * @param name 処理名 (ログ用)
+	 * @param updatedInfos 更新情報リスト (ログ用)
+	 * @param requestInfo リクエスト情報
+	 * @param proc 処理
+	 */
+	static void run(String name, List<UpdatedInfo> updatedInfos, RequestInfo requestInfo,
+			Proc proc) {
+		try {
+			proc.run();
+		} catch (IOException | TaggingException | RuntimeException e) {
+			List<String> uris = new ArrayList<>();
+			for (UpdatedInfo updatedInfo : updatedInfos) {
+				uris.add(BDBClientUpdateManager.getIdUri(updatedInfo));
+			}
+			logger.error(LogUtil.getRequestInfoStr(requestInfo) +
+					"[afterCommit] The update was committed, but the subsequent process failed. process=" +
+					name + " uris=" + uris, e);
+		}
+	}
 	
 	/**
 	 * コミット後の同期処理.

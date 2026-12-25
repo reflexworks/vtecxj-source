@@ -1822,16 +1822,8 @@ public class BDBClientRetrieveManager {
 			@Override
 			public Map<String, String> getIds(List<String> uris)
 			throws IOException, TaggingException {
-				Map<String, String> ids = new HashMap<>();
-				ManifestManager manifestManager = new ManifestManager();
-				FeedBase idsFeed = manifestManager.getEntryIds(uris, auth, requestInfo,
+				return new ManifestManager().getEntryIdMap(uris, auth, requestInfo,
 						connectionInfo);
-				if (idsFeed != null && idsFeed.link != null) {
-					for (Link link : idsFeed.link) {
-						ids.put(link._$href, link._$title);
-					}
-				}
-				return ids;
 			}
 
 			@Override

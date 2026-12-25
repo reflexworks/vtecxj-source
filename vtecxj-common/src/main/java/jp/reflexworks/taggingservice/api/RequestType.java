@@ -212,6 +212,12 @@ public interface RequestType {
 	public static final String PARAM_DISTVALUE = "_distvalue";
 	/** URLパラメータ : BDBバックアップ */
 	public static final String PARAM_BACKUP = "_backup";
+	/** URLパラメータ : Manifestの照合付き更新 : PUT /b/?_putifmatch */
+	public static final String PARAM_PUTIFMATCH = "_putifmatch";
+	/** URLパラメータ : 既に存在するEntryを上書きしない登録 : PUT /b/?_putifabsent */
+	public static final String PARAM_PUTIFABSENT = "_putifabsent";
+	/** URLパラメータ : 再送しないEntry削除 : PUT /b/?_deleteonce */
+	public static final String PARAM_DELETEONCE = "_deleteonce";
 
 	/** URLパラメータ : ワイルドカード */
 	public static final String WILDCARD = "*";

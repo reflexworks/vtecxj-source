@@ -3,8 +3,10 @@ package jp.reflexworks.taggingservice.index;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -17,12 +19,12 @@ import jp.reflexworks.taggingservice.api.ReflexAuthentication;
 import jp.reflexworks.taggingservice.api.ReflexContext;
 import jp.reflexworks.taggingservice.api.RequestInfo;
 import jp.reflexworks.taggingservice.bdbclient.BDBClientRetrieveManager;
-import jp.reflexworks.taggingservice.bdbclient.BDBClientUpdateEntriesCallable;
+import jp.reflexworks.taggingservice.bdbclient.BDBClientPutIfAbsentCallable;
 import jp.reflexworks.taggingservice.bdbclient.BDBClientUtil;
 import jp.reflexworks.taggingservice.exception.IllegalParameterException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
+import jp.reflexworks.taggingservice.model.UpdatedInfo;
 import jp.reflexworks.taggingservice.requester.BDBClientServerConst.BDBIndexType;
-import jp.reflexworks.taggingservice.util.Constants;
 import jp.reflexworks.taggingservice.util.LogUtil;
 import jp.reflexworks.taggingservice.util.TaggingEntryUtil;
 
@@ -57,17 +59,46 @@ public class EntryManager extends IndexCommonManager {
 
 	/**
 	 * Entry登録更新.
-	 * @param entries Entryリスト
+	 * 既に存在する本体は上書きせず、リビジョンを進めて登録する。
+	 * リビジョンを進めた場合は、更新後EntryのIDを書き換える。
+	 * @param updatedInfos 更新情報リスト。削除は対象外とする。
 	 * @param auth 認証情報
 	 * @param requestInfo リクエスト情報
 	 * @param connectionInfo コネクション情報
 	 */
-	public void putEntries(List<EntryBase> entries, ReflexAuthentication auth,
+	public void putEntries(List<UpdatedInfo> updatedInfos, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		EntryAbsentPutter putter = new EntryAbsentPutter(new EntryAbsentPutter.Source() {
+			@Override
+			public Set<String> putIfAbsent(List<EntryBase> entries)
+			throws IOException, TaggingException {
+				return requestPutIfAbsent(entries, auth, requestInfo, connectionInfo);
+			}
+
+			@Override
+			public Map<String, String> getIds(List<String> uris)
+			throws IOException, TaggingException {
+				return new ManifestManager().getEntryIdMap(uris, auth, requestInfo,
+						connectionInfo);
+			}
+		});
+		putter.put(updatedInfos);
+	}
+
+	/**
+	 * EntryサーバへEntry登録リクエスト.
+	 * 既に存在するEntryは上書きしない。
+	 * @param entries Entryリスト
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return 既に存在したため登録しなかったEntryのID
+	 */
+	private Set<String> requestPutIfAbsent(List<EntryBase> entries, ReflexAuthentication auth,
 			RequestInfo requestInfo, ConnectionInfo connectionInfo)
 	throws IOException, TaggingException {
 		String serviceName = auth.getServiceName();
-		String entryPutMethod = Constants.PUT;
-		String entryMultipleUri = BDBClientUtil.getEntryMultipleUri();
 
 		// EntryのID URIによりEntryサーバを振り分ける。
 		Map<String, List<EntryBase>> urlEntriesMap = new HashMap<>();
@@ -84,7 +115,7 @@ public class EntryManager extends IndexCommonManager {
 
 		// Entryサーバごとに並列処理
 		int limit = BDBClientUtil.getEntryserverPutLimit();
-		List<Future<Boolean>> futures = new ArrayList<>();
+		List<Future<List<String>>> futures = new ArrayList<>();
 		for (Map.Entry<String, List<EntryBase>> mapEntry : urlEntriesMap.entrySet()) {
 			String entryServerUrl = mapEntry.getKey();
 			List<EntryBase> tmpEntries = mapEntry.getValue();
@@ -103,17 +134,18 @@ public class EntryManager extends IndexCommonManager {
 				reqEntries = tmpEntries.subList(idx, toIdx);
 				idx = toIdx;
 
-				BDBClientUpdateEntriesCallable callable = new BDBClientUpdateEntriesCallable(
-						entryServerUrl, entryMultipleUri, entryPutMethod, reqEntries, null);
-				Future<Boolean> future = callable.addTask(auth, requestInfo, connectionInfo);
+				BDBClientPutIfAbsentCallable callable = new BDBClientPutIfAbsentCallable(
+						entryServerUrl, reqEntries);
+				Future<List<String>> future = callable.addTask(auth, requestInfo, connectionInfo);
 				futures.add(future);
 			}
 		}
 
 		// 処理の終了を待つ
-		for (Future<Boolean> future : futures) {
+		Set<String> existIds = new HashSet<>();
+		for (Future<List<String>> future : futures) {
 			try {
-				future.get();
+				existIds.addAll(future.get());
 			} catch (ExecutionException e) {
 				Throwable cause = e.getCause();
 				if (logger.isDebugEnabled()) {
@@ -139,6 +171,7 @@ public class EntryManager extends IndexCommonManager {
 				throw new IOException(e);
 			}
 		}
+		return existIds;
 	}
 
 	/**

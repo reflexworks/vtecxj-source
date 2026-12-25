@@ -2,7 +2,9 @@ package jp.reflexworks.taggingservice.index;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -83,6 +85,27 @@ public class ManifestManager extends IndexCommonManager {
 		BDBResponseInfo<FeedBase> bdbResponseInfo = bdbRequester.requestToManifest(requestUri,
 				method, reqFeed, serviceName, requestInfo, connectionInfo);
 		return bdbResponseInfo.data;
+	}
+
+	/**
+	 * Entry複数検索.
+	 * @param uris URIリスト
+	 * @param auth 認証情報
+	 * @param requestInfo リクエスト情報
+	 * @param connectionInfo コネクション情報
+	 * @return キーに対応するID。存在しないキーは値がnull。
+	 */
+	public Map<String, String> getEntryIdMap(List<String> uris, ReflexAuthentication auth,
+			RequestInfo requestInfo, ConnectionInfo connectionInfo)
+	throws IOException, TaggingException {
+		Map<String, String> ids = new HashMap<>();
+		FeedBase idsFeed = getEntryIds(uris, auth, requestInfo, connectionInfo);
+		if (idsFeed != null && idsFeed.link != null) {
+			for (Link link : idsFeed.link) {
+				ids.put(link._$href, link._$title);
+			}
+		}
+		return ids;
 	}
 
 	/**

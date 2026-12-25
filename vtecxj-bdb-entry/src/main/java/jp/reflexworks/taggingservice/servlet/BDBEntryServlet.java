@@ -2,6 +2,7 @@ package jp.reflexworks.taggingservice.servlet;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.GZIPOutputStream;
 
@@ -14,6 +15,7 @@ import org.slf4j.LoggerFactory;
 
 import jp.reflexworks.atom.entry.EntryBase;
 import jp.reflexworks.atom.entry.FeedBase;
+import jp.reflexworks.atom.entry.Link;
 import jp.reflexworks.servlet.HttpStatus;
 import jp.reflexworks.servlet.ReflexServlet;
 import jp.reflexworks.servlet.ReflexServletUtil;
@@ -219,6 +221,8 @@ public class BDBEntryServlet extends ReflexServlet {
 			Object retObj = null;
 
 			// Entry登録更新 : PUT /b{ID}?e
+			// Entry登録(上書きしない) : PUT /b/?_putifabsent
+			// Entry削除(再送しない) : PUT /b/?_deleteonce リクエストデータにFeed
 			// PUT /b/?_backup BDBバックアップ
 
 			if (param.getOption(BDBEntryRequestParam.PARAM_ENTRY) != null) {
@@ -238,6 +242,18 @@ public class BDBEntryServlet extends ReflexServlet {
 					status = HttpStatus.SC_CREATED;
 					retObj = createMessageFeed("Created or updated. " + id);
 				}
+
+			} else if (param.getOption(BDBEntryRequestParam.PARAM_PUTIFABSENT) != null) {
+				// Entry登録(既に存在するEntryは上書きしない)
+				List<String> ids = BDBEntryUtil.getIdsFromHeader(req);
+				List<byte[]> dataList = BDBEntryUtil.getDataListFromRequest(req);
+				List<String> existIds = reflexContext.putMultipleIfAbsent(ids, dataList);
+				retObj = createIdsFeed("Created if absent.", existIds);
+
+			} else if (param.getOption(BDBEntryRequestParam.PARAM_DELETEONCE) != null) {
+				// Entry削除
+				List<String> notDeletedIds = reflexContext.deleteOnce(req.getFeed());
+				retObj = createIdsFeed("Deleted.", notDeletedIds);
 
 			} else if (param.getOption(BDBEntryRequestParam.PARAM_BACKUP) != null) {
 				// BDBバックアップ
@@ -522,6 +538,26 @@ public class BDBEntryServlet extends ReflexServlet {
 				BDBEnvUtil.isGZip(), BDBEnvUtil.isPrintNamespace(),
 				BDBEnvUtil.isNoCache(req), BDBEnvUtil.isSameOrigin(req),
 				BDBEnvUtil.getStrictTransportSecuritySec(), BDBEnvUtil.includeSubDomain());
+	}
+
+	/**
+	 * Feedを生成し、titleにメッセージ、linkのtitleにIDを入れます。
+	 * @param msg メッセージ
+	 * @param ids 処理対象としなかったEntryのIDリスト
+	 * @return Feed
+	 */
+	private FeedBase createIdsFeed(String msg, List<String> ids) {
+		FeedBase feed = createMessageFeed(msg);
+		if (!ids.isEmpty()) {
+			feed.link = new ArrayList<>();
+			for (String id : ids) {
+				Link link = new Link();
+				link._$rel = Link.REL_SELF;
+				link._$title = id;
+				feed.link.add(link);
+			}
+		}
+		return feed;
 	}
 
 	/**
