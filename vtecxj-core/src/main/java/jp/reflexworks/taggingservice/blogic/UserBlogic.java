@@ -334,7 +334,7 @@ public class UserBlogic {
 
 	/**
 	 * Passkey一覧を取得.
-	 * @param pAccount アカウント(ユーザ管理者の場合のみ指定可能)
+	 * @param pAccount アカウント(ユーザ管理者、グループ管理者の場合のみ自分以外を指定可能)
 	 * @param reflexContext ReflexContext
 	 * @return Passkeyエントリー一覧
 	 */
@@ -349,8 +349,8 @@ public class UserBlogic {
 
 	/**
 	 * Passkey削除.
-	 * @param credentialId credentialId。"*"はアカウント指定(ユーザ管理者)の場合のみ指定可能。
-	 * @param pAccount アカウント(ユーザ管理者の場合のみ指定可能)
+	 * @param credentialId credentialId。"*"は自分以外のアカウント指定の場合のみ指定可能。
+	 * @param pAccount アカウント(ユーザ管理者、グループ管理者の場合のみ自分以外を指定可能)
 	 * @param reflexContext ReflexContext
 	 */
 	public void deletePasskey(String credentialId, String pAccount,
@@ -419,7 +419,7 @@ public class UserBlogic {
 
 	/**
 	 * Passkey一覧・削除の対象ユーザのUIDを取得.
-	 * 自分以外のアカウント指定はユーザ管理者のみ可能。(TOTP削除と同様)
+	 * 自分以外のアカウント指定は、ユーザ管理者と、対象ユーザの更新権限を持つグループ管理者のみ可能。(TOTP削除と同様)
 	 * @param pAccount 指定されたアカウント
 	 * @param reflexContext ReflexContext
 	 * @return UID
@@ -430,8 +430,7 @@ public class UserBlogic {
 		if (!isOtherUserAccount(pAccount, auth)) {
 			return auth.getUid();
 		}
-		AclBlogic aclBlogic = new AclBlogic();
-		aclBlogic.checkAuthedGroup(auth, Constants.URI_GROUP_USERADMIN);
+		checkManageOtherUserAuth(pAccount, reflexContext);
 		SystemContext systemContext = new SystemContext(auth,
 				reflexContext.getRequestInfo(), reflexContext.getConnectionInfo());
 		String uid = getUidByAccount(pAccount, systemContext);
@@ -886,7 +885,8 @@ public class UserBlogic {
 
 	/**
 	 * ２段階認証(TOTP)削除.
-	 * @param account アカウント(サービス管理者の場合のみ指定可能)
+	 * 自分以外のアカウント指定は、ユーザ管理者と、対象ユーザの更新権限を持つグループ管理者のみ可能。
+	 * @param pAccount アカウント。指定がない場合は自分。
 	 * @param req リクエスト
 	 * @param reflexContext ReflexContext
 	 * @return ２段階認証削除情報
@@ -896,16 +896,52 @@ public class UserBlogic {
 		// ログインしていない場合は認証エラー
 		ReflexAuthentication auth = reflexContext.getAuth();
 		checkAuth(auth);
-		// アカウント指定はサービス管理者のみ
 		String account = auth.getAccount();
 		String editAccount = editAccountParam(pAccount);
 		if (isOtherUserAccount(editAccount, auth)) {
-			AclBlogic aclBlogic = new AclBlogic();
-			aclBlogic.checkAuthedGroup(auth, Constants.URI_GROUP_USERADMIN);
+			checkManageOtherUserAuth(editAccount, reflexContext);
 			account = editAccount;
 		}
 		UserManager userManager = TaggingEnvUtil.getUserManager();
 		return userManager.deleteTotp(account, reflexContext);
+	}
+
+	/**
+	 * 自分以外の認証手段(２段階認証(TOTP)、Passkey)を管理できるかどうかチェックする.
+	 * ２段階認証削除、Passkey一覧・削除で使用する。
+	 * <ul>
+	 *   <li>ユーザ管理者は、すべてのユーザを指定可能。</li>
+	 *   <li>グループ管理者は、ユーザトップエントリーの更新権限があるユーザのみ指定可能。(revokeuserと同じ)
+	 *       ただし、対象がサービス管理者またはユーザ管理者の場合は不可。</li>
+	 * </ul>
+	 * @param account 対象アカウント(変換後)
+	 * @param reflexContext ReflexContext
+	 * @throws PermissionException 権限がない場合
+	 */
+	private void checkManageOtherUserAuth(String account, ReflexContext reflexContext)
+	throws IOException, TaggingException {
+		ReflexAuthentication auth = reflexContext.getAuth();
+		RequestInfo requestInfo = reflexContext.getRequestInfo();
+		ConnectionInfo connectionInfo = reflexContext.getConnectionInfo();
+		GroupUtil.checkUseradminOrGroupadmin(auth);
+		AclBlogic aclBlogic = new AclBlogic();
+		if (aclBlogic.isInTheGroup(auth, Constants.URI_GROUP_USERADMIN)) {
+			return;
+		}
+		// グループ管理者の場合
+		SystemContext systemContext = new SystemContext(auth, requestInfo, connectionInfo);
+		String uid = getUidByAccount(account, systemContext);
+		if (StringUtils.isBlank(uid)) {
+			throw new IllegalParameterException("The user does not exist. " + account);
+		}
+		String userTopUri = getUserTopUriByUid(uid);
+		aclBlogic.checkAcl(userTopUri, AclConst.ACL_TYPE_UPDATE, auth, requestInfo, connectionInfo);
+		UserManager userManager = TaggingEnvUtil.getUserManager();
+		List<String> groups = userManager.getGroupsByUid(uid, systemContext);
+		if (groups != null && (groups.contains(Constants.URI_GROUP_ADMIN) ||
+				groups.contains(Constants.URI_GROUP_USERADMIN))) {
+			throw new PermissionException(auth.getUid(), userTopUri);
+		}
 	}
 
 	/**

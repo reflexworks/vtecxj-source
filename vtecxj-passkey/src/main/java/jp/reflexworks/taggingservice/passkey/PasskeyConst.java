@@ -19,7 +19,7 @@ public interface PasskeyConst {
 	/** URI : credentialIdの逆引きエントリーの親フォルダ */
 	public static final String URI_PASSKEY = PasskeyManager.URI_PASSKEY;
 	/** URI : ユーザトップエントリー配下のPasskeyフォルダ (/_user/{UID}/passkey) */
-	public static final String URI_LAYER_PASSKEY = "/passkey";
+	public static final String URI_LAYER_PASSKEY = PasskeyManager.URI_LAYER_PASSKEY;
 	/** URI : メール設定エントリー */
 	public static final String URI_SETTINGS_PASSKEYVERIFY = Constants.URI_SETTINGS + "/passkeyverify";
 	/** URI : メールアドレス変更日時エントリー (/_user/{UID}/email_changed) */

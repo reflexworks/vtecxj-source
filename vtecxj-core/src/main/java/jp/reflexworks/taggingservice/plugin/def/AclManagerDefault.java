@@ -24,6 +24,7 @@ import jp.reflexworks.taggingservice.env.TaggingEnvUtil;
 import jp.reflexworks.taggingservice.exception.PermissionException;
 import jp.reflexworks.taggingservice.exception.TaggingException;
 import jp.reflexworks.taggingservice.plugin.AclManager;
+import jp.reflexworks.taggingservice.plugin.PasskeyManager;
 import jp.reflexworks.taggingservice.plugin.UserManager;
 import jp.reflexworks.taggingservice.sys.SystemContext;
 import jp.reflexworks.taggingservice.sys.SystemUtil;
@@ -48,6 +49,19 @@ public class AclManagerDefault implements AclManager, AclConst {
 		GROUP_ESCAPE_CHAR.add("$");
 		GROUP_ESCAPE_CHAR.add("/");
 	}
+
+	/**
+	 * 認証手段のエントリー(２段階認証、Passkey、メールアドレス変更日時)とその配下のキー。
+	 * Passkeyエントリーのエイリアス(/_passkey/{credentialId})を含む。
+	 */
+	private static final Pattern PATTERN_USER_AUTH_URI = Pattern.compile(
+			"^(?:" + Constants.URI_USER + "/[^/]+(?:" +
+			UserManagerDefaultConst.URI_LAYER_TOTP + "|" +
+			UserManagerDefaultConst.URI_LAYER_TOTP_TEMP + "|" +
+			UserManagerDefaultConst.URI_LAYER_TRUSTED_DEVICE + "|" +
+			PasskeyManager.URI_LAYER_PASSKEY + "|" +
+			UserManagerDefaultConst.URI_LAYER_EMAIL_CHANGED + ")(?:/.*)?|" +
+			PasskeyManager.URI_PASSKEY + "/.+)$");
 
 	/** ロガー. */
 	private Logger logger = LoggerFactory.getLogger(this.getClass());
@@ -92,6 +106,12 @@ public class AclManagerDefault implements AclManager, AclConst {
 		boolean isServiceAdmin = isAuthedGroup(auth, Constants.URI_GROUP_ADMIN);
 		if (ACL_TYPE_DELETE.equals(action) && isServiceAdmin) {
 			return;
+		}
+
+		// ２段階認証・Passkey等の認証手段のエントリーは、直接の登録・更新・削除を認可しない。
+		// (サービス管理者による削除は上の判定でOKとなる。)
+		if (isUserAuthUpdate(uri, action)) {
+			throw new PermissionException(auth.getUid(), uri);
 		}
 
 		AclBlogic aclBlogic = new AclBlogic();
@@ -836,6 +856,23 @@ public class AclManagerDefault implements AclManager, AclConst {
 			return true;
 		}
 		return false;	// グループ認証失敗
+	}
+
+	/**
+	 * 認証手段のエントリーの直接更新かどうか.
+	 * <p>
+	 * 対象は２段階認証、Passkey、メールアドレス変更日時(Passkey登録の待機時間の判定に使用)。
+	 * これらのエントリーは、本人確認や対象ユーザのチェックを行う専用の処理(_createtotp、_deletepasskey等)
+	 * からのみ更新できるようにするため、直接の登録・更新・削除を対象とする。
+	 * 専用の処理は、チェック後にSystemContextで更新すること。
+	 * </p>
+	 * @param uri キー
+	 * @param action C, R, U or D
+	 * @return 認証手段のエントリーの直接更新の場合true
+	 */
+	private boolean isUserAuthUpdate(String uri, String action) {
+		return uri != null && !ACL_TYPE_RETRIEVE.equals(action) &&
+				PATTERN_USER_AUTH_URI.matcher(uri).matches();
 	}
 
 	/**

@@ -3,6 +3,7 @@ package jp.reflexworks.taggingservice.auth;
 import java.util.Locale;
 
 import jp.reflexworks.servlet.ReflexServletConst;
+import jp.reflexworks.taggingservice.plugin.def.UserManagerDefaultConst;
 import jp.reflexworks.taggingservice.util.Constants;
 
 /**
@@ -25,11 +26,11 @@ public interface AuthenticatorConst {
 	public static final int TDID_SECRET_LENGTH_DEFAULT = 28;
 
 	/** URI : totp */
-	public static final String URI_TOTP = "/totp";
+	public static final String URI_TOTP = UserManagerDefaultConst.URI_LAYER_TOTP;
 	/** URI : totp_temp */
-	public static final String URI_TOTP_TEMP = "/totp_temp";
+	public static final String URI_TOTP_TEMP = UserManagerDefaultConst.URI_LAYER_TOTP_TEMP;
 	/** URI : trusted_device */
-	public static final String URI_TRUSTED_DEVICE = "/trusted_device";
+	public static final String URI_TRUSTED_DEVICE = UserManagerDefaultConst.URI_LAYER_TRUSTED_DEVICE;
 
 	/** URN : secret */
 	public static final String URN_PREFIX_SECRET = Constants.URN_PREFIX + "secret:";
