@@ -234,7 +234,7 @@ public class TaggingUserManager extends UserManagerDefault {
 		// キー : /_user/{UID}/totp_temp
 		String uri = getUserTotpTempUriByUid(uid);
 		EntryBase totpTempEntry = createUserSecretEntry(uri, totpSecret, serviceName);
-		reflexContext.put(totpTempEntry);
+		createSystemContext(reflexContext).put(totpTempEntry);
 
 		// QRコードURLを返却する
 		String url = createQRcodeUrl(req, totpSecret, auth.getAccount(), serviceName);
@@ -305,7 +305,7 @@ public class TaggingUserManager extends UserManagerDefault {
 		DatastoreBlogic datastoreBlogic = new DatastoreBlogic();
 		datastoreBlogic.editEntryToDelete(totpTempEntry);
 		feed.addEntry(totpTempEntry);
-		reflexContext.put(feed);
+		createSystemContext(reflexContext).put(feed);
 
 		FeedBase retFeed = MessageUtil.createMessageFeed(AuthenticatorConst.MSG_CREATE_TOTP,
 				serviceName);
@@ -368,6 +368,9 @@ public class TaggingUserManager extends UserManagerDefault {
 
 	/**
 	 * ２段階認証(TOTP)削除.
+	 * 自分以外のアカウントの場合、信頼できる端末に設定する値(TDID)も削除する。
+	 * (端末を紛失した場合に、その端末で２段階認証が省略されないようにするため)
+	 * 権限チェックは呼び出し元で行う。
 	 * @param account ２段階認証削除アカウント
 	 * @param reflexContext ReflexContext
 	 * @return ２段階認証削除情報
@@ -378,25 +381,26 @@ public class TaggingUserManager extends UserManagerDefault {
 		String serviceName = reflexContext.getServiceName();
 		TaggingAuthentication auth = (TaggingAuthentication)reflexContext.getAuth();
 		String uid = null;
-		ReflexContext tmpReflexContext = null;
+		List<String> uris = new ArrayList<>();
+		SystemContext systemContext = createSystemContext(reflexContext);
 		if (account.equals(auth.getAccount())) {
 			// 一般ユーザの場合、自分のUID。
 			uid = auth.getUid();
-			tmpReflexContext = reflexContext;
 		} else {
-			// サービス管理者の場合、アカウントからUIDを取得。
-			SystemContext systemContext = new SystemContext(auth, reflexContext.getRequestInfo(),
-					reflexContext.getConnectionInfo());
+			// ユーザ管理者・グループ管理者の場合、アカウントからUIDを取得。
 			uid = getUidByAccount(account, systemContext);
 			if (StringUtils.isBlank(uid)) {
 				throw new IllegalParameterException("The user does not exist. " + account);
 			}
-			tmpReflexContext = systemContext;
+			// 信頼できる端末の登録がある場合、同時に削除する。
+			if (getUserTrustedDeviceEntryByUid(uid, false, systemContext) != null) {
+				uris.add(getUserTrustedDeviceUriByUid(uid));
+			}
 		}
 
 		// /_user/{UID}/totpを削除する。
-		String totpUri = getUserTotpUriByUid(uid);
-		tmpReflexContext.delete(totpUri);
+		uris.add(getUserTotpUriByUid(uid));
+		systemContext.delete(uris);
 
 		FeedBase retFeed = MessageUtil.createMessageFeed(AuthenticatorConst.MSG_DELETE_TOTP,
 				serviceName);
@@ -484,11 +488,22 @@ public class TaggingUserManager extends UserManagerDefault {
 		String uri = getUserTrustedDeviceUriByUid(uid);
 		String tdid = createTdidSecret();
 		EntryBase trustedDeviceEntry = createUserSecretEntry(uri, tdid, serviceName);
-		reflexContext.put(trustedDeviceEntry);
+		createSystemContext(reflexContext).put(trustedDeviceEntry);
 
 		FeedBase retFeed = MessageUtil.createMessageFeed(AuthenticatorConst.MSG_CHANGE_TDID,
 				serviceName);
 		return retFeed;
+	}
+
+	/**
+	 * SystemContextを生成.
+	 * ２段階認証のエントリーは直接更新が認可されないため、チェック後の更新に使用する。
+	 * @param reflexContext ReflexContext
+	 * @return SystemContext
+	 */
+	private SystemContext createSystemContext(ReflexContext reflexContext) {
+		return new SystemContext(reflexContext.getAuth(), reflexContext.getRequestInfo(),
+				reflexContext.getConnectionInfo());
 	}
 
 	/**

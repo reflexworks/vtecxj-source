@@ -17,6 +17,8 @@ public interface PasskeyManager extends ReflexPlugin {
 	public static final String AUTH_TYPE_PASSKEY = "Passkey";
 	/** URI : credentialIdの逆引きエントリーの親フォルダ */
 	public static final String URI_PASSKEY = "/_passkey";
+	/** URI : Passkeyエントリーの階層 (/_user/{UID}/passkey) */
+	public static final String URI_LAYER_PASSKEY = "/passkey";
 
 	/**
 	 * Passkey登録の確認コードをメール送信.

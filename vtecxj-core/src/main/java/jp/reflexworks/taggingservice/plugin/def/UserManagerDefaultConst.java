@@ -33,6 +33,12 @@ public interface UserManagerDefaultConst {
 	public static final String URI_ERROR_COUNT = "/error_count";
 	/** URI : changeemail (メールアドレス登録更新のキャッシュキー接頭辞) */
 	public static final String URI_CHANGEEMAIL = "/_changeemail";
+	/** URI : ２段階認証(TOTP)の公開鍵エントリーの階層 (/_user/{UID}/totp) */
+	public static final String URI_LAYER_TOTP = "/totp";
+	/** URI : ２段階認証(TOTP)の公開鍵を仮登録するエントリーの階層 (/_user/{UID}/totp_temp) */
+	public static final String URI_LAYER_TOTP_TEMP = "/totp_temp";
+	/** URI : 信頼できる端末に設定する値(TDID)のエントリーの階層 (/_user/{UID}/trusted_device) */
+	public static final String URI_LAYER_TRUSTED_DEVICE = "/trusted_device";
 	/** URI : メールアドレス変更日時エントリーの階層 (/_user/{UID}/email_changed) */
 	public static final String URI_LAYER_EMAIL_CHANGED = "/email_changed";
 	/** URI : Passkey登録の確認コードのキャッシュキー接頭辞 (/_passkeyverify/{UID}/verify 等) */
